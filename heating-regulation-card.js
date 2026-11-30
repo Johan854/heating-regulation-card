@@ -1,0 +1,672 @@
+/*
+ * Heating Regulation Card — régulation gainable + poêle
+ * Johan854 — style verre, thème clair/sombre auto, éditeur visuel, FR
+ * Fonctionne avec le package chauffage_gainable_poele.yaml
+ */
+
+const HRC_VERSION = "1.0.0";
+
+const HRC_DEFAULT_ENTITIES = {
+  ext: "sensor.station_meteo_probe_temperature",
+  soufflage: "sensor.esp_volet_combles_temperature_soufflage_gainable",
+  reprise: "sensor.esp_volet_combles_temperature_caisson_reprise_gainable",
+  puissance: "sensor.esp_tableau_gainable_puissance",
+  gainable: "climate.clim",
+  poele: "climate.maison_2",
+  poele_status: "sensor.maison_status",
+  degivrages: "counter.gainable_degivrages_nuit",
+  nuit_reduite: "input_boolean.gainable_nuit_reduite",
+  hiver: "input_boolean.ete_hiver",
+  compensation: "sensor.gainable_compensation_poele",
+  consigne_calculee: "sensor.gainable_consigne_poele_calculee",
+  consigne_jour: "input_number.gainable_consigne_jour",
+  consigne_nuit: "input_number.gainable_consigne_nuit",
+  consigne_max: "input_number.gainable_consigne_max_poele",
+  seuil_ext: "input_number.gainable_seuil_ext_bascule",
+  seuil_degivrages: "input_number.gainable_seuil_degivrages",
+  seuil_soufflage: "input_number.gainable_seuil_soufflage",
+  seuil_ext_poele: "input_number.poele_seuil_ext_marche",
+  seuil_reprise: "input_number.gainable_seuil_reprise_poele",
+  ldo_ext_froid: "input_number.gainable_ldo_ext_froid",
+  ldo_comp_froid: "input_number.gainable_ldo_comp_froid",
+  ldo_ext_doux: "input_number.gainable_ldo_ext_doux",
+  heure_arret: "input_datetime.poele_heure_arret",
+  heure_semaine: "input_datetime.poele_heure_matin_semaine",
+  heure_weekend: "input_datetime.poele_heure_matin_weekend",
+};
+
+const HRC_TABS = [
+  { id: "consignes", label: "Consignes", icon: "mdi:thermostat" },
+  { id: "nuit", label: "Nuit", icon: "mdi:weather-night" },
+  { id: "poele", label: "Poêle", icon: "mdi:fireplace" },
+  { id: "loi", label: "Loi d'eau", icon: "mdi:chart-line" },
+];
+
+const HRC_POELE_FR = {
+  OFF: "Éteint",
+  "STAND-BY": "Veille",
+  ALLUMAGE: "Allumage",
+  "CHARGE PELLET": "Chargement",
+  "FLAMME LUMIERE": "Flamme",
+  TRAVAIL: "En chauffe",
+  "NETTOYAGE CREUSET": "Nettoyage creuset",
+  "NETTOYAGE FINAL": "Nettoyage final",
+  ALARME: "Alarme",
+  "MEM. D'ALARME": "Mém. alarme",
+};
+
+class HeatingRegulationCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._tab = null;
+    this._history = null;
+    this._historyTs = 0;
+    this._dragging = new Set();
+  }
+
+  static getStubConfig() {
+    return { title: "Régulation chauffage", hue: 200 };
+  }
+
+  static getConfigForm() {
+    return {
+      schema: [
+        { name: "title", selector: { text: {} } },
+        {
+          name: "hue",
+          selector: { number: { min: 0, max: 360, step: 5, mode: "slider" } },
+        },
+        {
+          name: "default_tab",
+          selector: {
+            select: {
+              mode: "dropdown",
+              options: HRC_TABS.map((t) => ({ value: t.id, label: t.label })),
+            },
+          },
+        },
+        { name: "show_history", selector: { boolean: {} } },
+        {
+          name: "history_hours",
+          selector: { number: { min: 3, max: 24, step: 1, mode: "slider" } },
+        },
+        {
+          type: "expandable",
+          name: "entities",
+          title: "Entités (laisser vide = valeurs du package)",
+          schema: [
+            { name: "ext", selector: { entity: { domain: "sensor" } } },
+            { name: "soufflage", selector: { entity: { domain: "sensor" } } },
+            { name: "reprise", selector: { entity: { domain: "sensor" } } },
+            { name: "puissance", selector: { entity: { domain: "sensor" } } },
+            { name: "gainable", selector: { entity: { domain: "climate" } } },
+            { name: "poele", selector: { entity: { domain: "climate" } } },
+            { name: "poele_status", selector: { entity: { domain: "sensor" } } },
+            { name: "hiver", selector: { entity: { domain: "input_boolean" } } },
+          ],
+        },
+      ],
+      computeLabel: (s) =>
+        ({
+          title: "Titre",
+          hue: "Nuance de couleur",
+          default_tab: "Onglet par défaut",
+          show_history: "Afficher la courbe de la nuit",
+          history_hours: "Durée de la courbe (heures)",
+          ext: "Température extérieure",
+          soufflage: "Température soufflage",
+          reprise: "Température reprise (caisson)",
+          puissance: "Puissance gainable",
+          gainable: "Gainable (climate)",
+          poele: "Poêle (climate)",
+          poele_status: "Statut du poêle",
+          hiver: "Interrupteur été / hiver",
+        })[s.name] || s.name,
+    };
+  }
+
+  setConfig(config) {
+    this._config = {
+      title: "Régulation chauffage",
+      hue: 200,
+      default_tab: "consignes",
+      show_history: true,
+      history_hours: 12,
+      ...config,
+    };
+    this._ent = { ...HRC_DEFAULT_ENTITIES, ...(config.entities || {}) };
+    if (!this._tab) this._tab = this._config.default_tab;
+    this._built = false;
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._built) this._render();
+    else this._update();
+    this._maybeFetchHistory();
+  }
+
+  getCardSize() {
+    return 8;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  /* ---------- helpers état ---------- */
+  _st(key) {
+    return this._hass?.states[this._ent[key]];
+  }
+  _num(key, def = NaN) {
+    const s = this._st(key);
+    const v = s ? parseFloat(s.state) : NaN;
+    return isNaN(v) ? def : v;
+  }
+  _fmt(v, d = 1) {
+    return isNaN(v) ? "–" : v.toLocaleString("fr-FR", { maximumFractionDigits: d, minimumFractionDigits: d });
+  }
+  _on(key) {
+    return this._st(key)?.state === "on";
+  }
+  _time(key) {
+    const s = this._st(key);
+    if (!s) return "";
+    return (s.state || "").slice(0, 5);
+  }
+
+  _computeComp(ext) {
+    const e1 = this._num("ldo_ext_froid", 4);
+    const c1 = this._num("ldo_comp_froid", 1);
+    const e2 = this._num("ldo_ext_doux", 12);
+    if (e2 <= e1) return 0;
+    if (ext <= e1) return c1;
+    if (ext >= e2) return 0;
+    return (c1 * (e2 - ext)) / (e2 - e1);
+  }
+
+  _mode() {
+    const status = this._st("poele_status")?.state;
+    if (this._on("nuit_reduite")) return { label: "Nuit réduite", icon: "mdi:weather-night", cls: "night" };
+    if (status === "TRAVAIL") return { label: "Poêle en chauffe", icon: "mdi:fire", cls: "fire" };
+    if (!this._on("hiver")) return { label: "Mode été", icon: "mdi:white-balance-sunny", cls: "summer" };
+    return { label: "Gainable seul", icon: "mdi:hvac", cls: "normal" };
+  }
+
+  /* ---------- services ---------- */
+  _setNumber(key, value) {
+    this._hass.callService("input_number", "set_value", { entity_id: this._ent[key], value: Number(value) });
+  }
+  _setTime(key, value) {
+    if (!value) return;
+    this._hass.callService("input_datetime", "set_datetime", { entity_id: this._ent[key], time: value + ":00" });
+  }
+  _toggle(key) {
+    this._hass.callService("input_boolean", "toggle", { entity_id: this._ent[key] });
+  }
+  _moreInfo(key) {
+    const ev = new Event("hass-more-info", { bubbles: true, composed: true });
+    ev.detail = { entityId: this._ent[key] };
+    this.dispatchEvent(ev);
+  }
+
+  /* ---------- historique (courbe de la nuit) ---------- */
+  async _maybeFetchHistory() {
+    if (!this._config?.show_history || !this._hass) return;
+    const now = Date.now();
+    if (now - this._historyTs < 5 * 60 * 1000) return;
+    this._historyTs = now;
+    try {
+      const start = new Date(now - this._config.history_hours * 3600 * 1000).toISOString();
+      const res = await this._hass.callWS({
+        type: "history/history_during_period",
+        start_time: start,
+        entity_ids: [this._ent.puissance, this._ent.soufflage, this._ent.ext],
+        minimal_response: true,
+        no_attributes: true,
+      });
+      const conv = (arr) =>
+        (arr || [])
+          .map((p) => ({ t: (p.lu || p.lc) * 1000, v: parseFloat(p.s) }))
+          .filter((p) => !isNaN(p.v));
+      this._history = {
+        start: now - this._config.history_hours * 3600 * 1000,
+        end: now,
+        p: conv(res[this._ent.puissance]),
+        s: conv(res[this._ent.soufflage]),
+        e: conv(res[this._ent.ext]),
+      };
+      this._renderHistory();
+    } catch (e) {
+      this._history = null;
+    }
+  }
+
+  _renderHistory() {
+    const box = this.shadowRoot.getElementById("hist");
+    if (!box) return;
+    const h = this._history;
+    if (!h || !h.p.length) {
+      box.innerHTML = `<div class="muted small">Pas encore d'historique.</div>`;
+      return;
+    }
+    const W = 320, H = 90, pad = 4;
+    const x = (t) => pad + ((t - h.start) / (h.end - h.start)) * (W - 2 * pad);
+    const maxP = Math.max(2000, ...h.p.map((p) => p.v));
+    const yP = (v) => H - pad - (v / maxP) * (H - 2 * pad);
+    const yS = (v) => H - pad - ((v - 10) / 45) * (H - 2 * pad);
+    const path = (pts, y) => {
+      let d = "", last = null;
+      for (const p of pts) {
+        if (p.t < h.start) continue;
+        const X = x(p.t).toFixed(1);
+        if (last !== null) d += `L${X},${y(last).toFixed(1)}`;
+        d += `${d ? "L" : "M"}${X},${y(p.v).toFixed(1)}`;
+        last = p.v;
+      }
+      if (last !== null) d += `L${x(h.end).toFixed(1)},${y(last).toFixed(1)}`;
+      return d;
+    };
+    // repérage des dégivrages : passage de > 300 W à < 20 W
+    const marks = [];
+    let prev = null;
+    for (const p of h.p) {
+      if (prev !== null && prev > 300 && p.v < 20 && p.t >= h.start) marks.push(p.t);
+      prev = p.v;
+    }
+    const hours = [];
+    const first = new Date(h.start); first.setMinutes(0, 0, 0);
+    for (let t = first.getTime() + 3600e3; t < h.end; t += 3 * 3600e3) hours.push(t);
+    box.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H + 14}" preserveAspectRatio="none" class="hist">
+        ${hours.map((t) => `<line x1="${x(t)}" x2="${x(t)}" y1="0" y2="${H}" class="grid"/>
+          <text x="${x(t)}" y="${H + 11}" class="axis">${new Date(t).getHours()}h</text>`).join("")}
+        ${marks.map((t) => `<line x1="${x(t)}" x2="${x(t)}" y1="0" y2="${H}" class="frost"/>`).join("")}
+        <path d="${path(h.p, yP)}" class="line-p"/>
+        <path d="${path(h.s, yS)}" class="line-s"/>
+      </svg>
+      <div class="legend">
+        <span><i class="dot p"></i>Puissance</span>
+        <span><i class="dot s"></i>Soufflage</span>
+        <span><i class="dot f"></i>${marks.length} dégivrage${marks.length > 1 ? "s" : ""}</span>
+      </div>`;
+  }
+
+  /* ---------- rendu ---------- */
+  _slider(key, label, unit = "°C", digits = 1) {
+    const s = this._st(key);
+    if (!s) return `<div class="row missing">${label} : <code>${this._ent[key]}</code> introuvable</div>`;
+    const a = s.attributes;
+    return `
+      <div class="slider-row" data-key="${key}">
+        <div class="slider-head">
+          <span>${label}</span>
+          <b class="val" data-val="${key}">${this._fmt(parseFloat(s.state), digits)} ${unit}</b>
+        </div>
+        <input type="range" min="${a.min}" max="${a.max}" step="${a.step}" value="${s.state}"
+               data-slider="${key}" data-digits="${digits}" data-unit="${unit}">
+      </div>`;
+  }
+
+  _timeRow(key, label) {
+    const s = this._st(key);
+    if (!s) return `<div class="row missing">${label} : <code>${this._ent[key]}</code> introuvable</div>`;
+    return `
+      <div class="time-row">
+        <span>${label}</span>
+        <input type="time" value="${this._time(key)}" data-time="${key}">
+      </div>`;
+  }
+
+  _tabContent() {
+    switch (this._tab) {
+      case "consignes":
+        return `
+          ${this._slider("consigne_jour", "Consigne jour")}
+          ${this._slider("consigne_nuit", "Consigne nuit réduite")}
+          ${this._slider("consigne_max", "Consigne max avec le poêle")}
+          <div class="hint">Consigne actuelle du gainable :
+            <b data-live="gainable_target"></b>, ventilation <b data-live="gainable_fan"></b></div>`;
+      case "nuit":
+        return `
+          <div class="rule">
+            <div class="cond" data-cond="ext"><ha-icon icon="mdi:thermometer-chevron-down"></ha-icon>
+              <span>Extérieur <b data-live="ext"></b> sous <b data-live="seuil_ext"></b></span></div>
+            <div class="or">ou</div>
+            <div class="cond" data-cond="deg"><ha-icon icon="mdi:snowflake-melt"></ha-icon>
+              <span><b data-live="degivrages"></b> dégivrages sur <b data-live="seuil_degivrages"></b>
+              et soufflage <b data-live="soufflage"></b> &gt; <b data-live="seuil_soufflage"></b></span></div>
+          </div>
+          ${this._slider("seuil_ext", "Bascule si extérieur sous")}
+          ${this._slider("seuil_degivrages", "Après N dégivrages", "", 0)}
+          ${this._slider("seuil_soufflage", "… et soufflage au-dessus de", "°C", 0)}
+          ${this._config.show_history ? `<div class="sub">Courbe des ${this._config.history_hours} dernières heures</div><div id="hist"></div>` : ""}`;
+      case "poele":
+        return `
+          <div class="toggle-row" data-toggle="hiver">
+            <span><ha-icon icon="mdi:snowflake"></ha-icon> Mode hiver</span>
+            <div class="switch ${this._on("hiver") ? "on" : ""}" data-switch="hiver"><i></i></div>
+          </div>
+          ${this._timeRow("heure_arret", "Arrêt le soir")}
+          ${this._timeRow("heure_semaine", "Marche lun-ven")}
+          ${this._timeRow("heure_weekend", "Marche sam-dim")}
+          ${this._slider("seuil_ext_poele", "Marche le matin si extérieur sous")}
+          ${this._slider("seuil_reprise", "Maintien PAC si reprise ≥")}`;
+      case "loi":
+        return `
+          <div id="ldo"></div>
+          ${this._slider("ldo_ext_froid", "Extérieur froid")}
+          ${this._slider("ldo_comp_froid", "Compensation à ext. froid", "°C", 1)}
+          ${this._slider("ldo_ext_doux", "Extérieur doux (compensation 0)")}
+          <div class="hint">Avec le poêle en chauffe : consigne gainable =
+            température gainable + compensation, entre consigne jour +0,5 et max.
+            Maintenant : <b data-live="comp"></b> → <b data-live="consigne_calc"></b></div>`;
+    }
+    return "";
+  }
+
+  _renderLdo() {
+    const box = this.shadowRoot.getElementById("ldo");
+    if (!box) return;
+    const e1 = this._num("ldo_ext_froid", 4);
+    const c1 = this._num("ldo_comp_froid", 1);
+    const e2 = this._num("ldo_ext_doux", 12);
+    const ext = this._num("ext", NaN);
+    const W = 320, H = 120, L = 28, R = 8, T = 10, B = 22;
+    const xmin = -10, xmax = 20, ymax = Math.max(1, Math.ceil(c1 + 0.5));
+    const X = (v) => L + ((Math.min(Math.max(v, xmin), xmax) - xmin) / (xmax - xmin)) * (W - L - R);
+    const Y = (v) => T + (1 - v / ymax) * (H - T - B);
+    const pts = [[xmin, c1], [e1, c1], [e2, 0], [xmax, 0]].map(([a, b]) => `${X(a).toFixed(1)},${Y(b).toFixed(1)}`).join(" ");
+    const area = `${X(xmin)},${Y(0)} ${pts} ${X(xmax)},${Y(0)}`;
+    const xt = [-10, -5, 0, 5, 10, 15, 20];
+    const yt = Array.from({ length: ymax * 2 + 1 }, (_, i) => i / 2).filter((v) => Number.isInteger(v) || ymax <= 2);
+    const cur = isNaN(ext) ? "" : (() => {
+      const c = this._computeComp(ext);
+      return `<line x1="${X(ext)}" x2="${X(ext)}" y1="${T}" y2="${Y(0)}" class="cur-l"/>
+              <circle cx="${X(ext)}" cy="${Y(c)}" r="5" class="cur"/>
+              <text x="${X(ext)}" y="${Y(c) - 9}" class="cur-t">${this._fmt(ext)}° → +${this._fmt(c, 2)}</text>`;
+    })();
+    box.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" class="ldo">
+        ${xt.map((v) => `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${Y(0)}" class="grid"/>
+          <text x="${X(v)}" y="${H - 6}" class="axis">${v}°</text>`).join("")}
+        ${yt.map((v) => `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="grid"/>
+          <text x="${L - 5}" y="${Y(v) + 3}" class="axis end">+${v}</text>`).join("")}
+        <polygon points="${area}" class="ldo-area"/>
+        <polyline points="${pts}" class="ldo-line"/>
+        <circle cx="${X(e1)}" cy="${Y(c1)}" r="3.5" class="knot"/>
+        <circle cx="${X(e2)}" cy="${Y(0)}" r="3.5" class="knot"/>
+        ${cur}
+      </svg>`;
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    const hue = Number(this._config.hue) || 200;
+    const dark = this._hass.themes?.darkMode ?? window.matchMedia("(prefers-color-scheme: dark)").matches;
+    this._dark = dark;
+    this.shadowRoot.innerHTML = `
+      <style>${this._css()}</style>
+      <ha-card class="${dark ? "dark" : "light"}" style="--h:${hue}">
+        <div class="head">
+          <div class="title">
+            <ha-icon icon="mdi:home-thermometer"></ha-icon>
+            <span>${this._config.title}</span>
+          </div>
+          <div class="chip" id="mode"></div>
+        </div>
+        <div class="tiles">
+          ${this._tile("ext", "mdi:thermometer", "Extérieur")}
+          ${this._tile("soufflage", "mdi:weather-windy", "Soufflage")}
+          ${this._tile("reprise", "mdi:home-thermometer-outline", "Reprise")}
+          ${this._tile("puissance", "mdi:flash", "Gainable")}
+          ${this._tile("poele_status", "mdi:fireplace", "Poêle")}
+          ${this._tile("degivrages", "mdi:snowflake-melt", "Dégivrages")}
+        </div>
+        <div class="tabs">
+          ${HRC_TABS.map((t) => `<button class="tab ${t.id === this._tab ? "active" : ""}" data-tab="${t.id}">
+              <ha-icon icon="${t.icon}"></ha-icon><span>${t.label}</span></button>`).join("")}
+        </div>
+        <div class="body">${this._tabContent()}</div>
+        <div class="foot muted">v${HRC_VERSION}</div>
+      </ha-card>`;
+    this._bind();
+    this._built = true;
+    this._update();
+    if (this._tab === "nuit") this._renderHistory();
+  }
+
+  _tile(key, icon, label) {
+    return `<div class="tile" data-more="${key}">
+      <ha-icon icon="${icon}"></ha-icon>
+      <div class="tv" data-tile="${key}">–</div>
+      <div class="tl">${label}</div>
+    </div>`;
+  }
+
+  _bind() {
+    const r = this.shadowRoot;
+    r.querySelectorAll("[data-tab]").forEach((b) =>
+      b.addEventListener("click", () => {
+        this._tab = b.dataset.tab;
+        this._render();
+      })
+    );
+    r.querySelectorAll("[data-more]").forEach((t) =>
+      t.addEventListener("click", () => this._moreInfo(t.dataset.more))
+    );
+    r.querySelectorAll("[data-slider]").forEach((sl) => {
+      const key = sl.dataset.slider;
+      const out = r.querySelector(`[data-val="${key}"]`);
+      const show = () => {
+        out.textContent = `${this._fmt(parseFloat(sl.value), Number(sl.dataset.digits))} ${sl.dataset.unit}`;
+        if (this._tab === "loi") this._previewLdo(key, parseFloat(sl.value));
+      };
+      sl.addEventListener("pointerdown", () => this._dragging.add(key));
+      sl.addEventListener("input", show);
+      sl.addEventListener("change", () => {
+        this._dragging.delete(key);
+        this._setNumber(key, sl.value);
+      });
+    });
+    r.querySelectorAll("[data-time]").forEach((inp) =>
+      inp.addEventListener("change", () => this._setTime(inp.dataset.time, inp.value))
+    );
+    r.querySelectorAll("[data-toggle]").forEach((row) =>
+      row.addEventListener("click", () => this._toggle(row.dataset.toggle))
+    );
+  }
+
+  _previewLdo(key, value) {
+    // aperçu de la courbe pendant le glissement
+    const saved = this._hass.states[this._ent[key]];
+    if (!saved) return;
+    const fake = { ...this._hass.states, [this._ent[key]]: { ...saved, state: String(value) } };
+    const real = this._hass;
+    this._hass = { ...real, states: fake };
+    this._renderLdo();
+    this._hass = real;
+  }
+
+  _update() {
+    const r = this.shadowRoot;
+    if (!r || !this._hass) return;
+    const dark = this._hass.themes?.darkMode;
+    if (dark !== undefined && dark !== this._dark) return this._render();
+
+    // chip de mode
+    const m = this._mode();
+    const chip = r.getElementById("mode");
+    if (chip) {
+      chip.className = `chip ${m.cls}`;
+      chip.innerHTML = `<ha-icon icon="${m.icon}"></ha-icon><span>${m.label}</span>`;
+    }
+
+    // tuiles
+    const tv = (k, txt) => {
+      const el = r.querySelector(`[data-tile="${k}"]`);
+      if (el) el.textContent = txt;
+    };
+    tv("ext", `${this._fmt(this._num("ext"))}°`);
+    tv("soufflage", `${this._fmt(this._num("soufflage"))}°`);
+    tv("reprise", `${this._fmt(this._num("reprise"))}°`);
+    const p = this._num("puissance");
+    tv("puissance", isNaN(p) ? "–" : p >= 1000 ? `${this._fmt(p / 1000, 2)} kW` : `${Math.round(p)} W`);
+    const ps = this._st("poele_status")?.state;
+    tv("poele_status", ps ? HRC_POELE_FR[ps] || ps : "–");
+    tv("degivrages", this._st("degivrages") ? `${this._num("degivrages", 0)}` : "–");
+    r.querySelector('[data-more="poele_status"]')?.classList.toggle("hot", ps === "TRAVAIL");
+    r.querySelector('[data-more="puissance"]')?.classList.toggle("frost", !isNaN(p) && p < 20 && this._num("soufflage") > 30);
+
+    // sliders (sauf celui qu'on fait glisser)
+    r.querySelectorAll("[data-slider]").forEach((sl) => {
+      const key = sl.dataset.slider;
+      if (this._dragging.has(key)) return;
+      const s = this._st(key);
+      if (!s) return;
+      if (sl.value !== s.state) sl.value = s.state;
+      const out = r.querySelector(`[data-val="${key}"]`);
+      if (out) out.textContent = `${this._fmt(parseFloat(s.state), Number(sl.dataset.digits))} ${sl.dataset.unit}`;
+    });
+    r.querySelectorAll("[data-time]").forEach((inp) => {
+      if (this.shadowRoot.activeElement === inp) return;
+      const v = this._time(inp.dataset.time);
+      if (v && inp.value !== v) inp.value = v;
+    });
+    r.querySelectorAll("[data-switch]").forEach((sw) => sw.classList.toggle("on", this._on(sw.dataset.switch)));
+
+    // valeurs en direct
+    const live = (k, txt) => r.querySelectorAll(`[data-live="${k}"]`).forEach((el) => (el.textContent = txt));
+    const g = this._st("gainable");
+    live("gainable_target", g ? `${this._fmt(parseFloat(g.attributes.temperature))} °C (${this._fmt(parseFloat(g.attributes.current_temperature))} °C mesurés)` : "–");
+    live("gainable_fan", ({ auto: "auto", low: "basse", medium: "moyenne", high: "haute", diffuse: "diffuse" })[g?.attributes.fan_mode] || g?.attributes.fan_mode || "–");
+    live("ext", `${this._fmt(this._num("ext"))} °C`);
+    live("seuil_ext", `${this._fmt(this._num("seuil_ext"))} °C`);
+    live("degivrages", `${this._num("degivrages", 0)}`);
+    live("seuil_degivrages", `${this._num("seuil_degivrages", 3)}`);
+    live("soufflage", `${this._fmt(this._num("soufflage"))} °C`);
+    live("seuil_soufflage", `${this._fmt(this._num("seuil_soufflage"), 0)} °C`);
+    live("comp", `+${this._fmt(this._num("compensation", 0), 2)} °C`);
+    live("consigne_calc", `${this._fmt(this._num("consigne_calculee"))} °C`);
+
+    const condExt = this._num("ext") < this._num("seuil_ext");
+    const condDeg = this._num("degivrages", 0) >= this._num("seuil_degivrages", 3) && this._num("soufflage") > this._num("seuil_soufflage");
+    r.querySelector('[data-cond="ext"]')?.classList.toggle("ok", condExt);
+    r.querySelector('[data-cond="deg"]')?.classList.toggle("ok", condDeg);
+
+    if (this._tab === "loi" && !this._dragging.size) this._renderLdo();
+  }
+
+  _css() {
+    return `
+      :host { display:block; }
+      ha-card {
+        display:block; box-sizing:border-box;
+        --acc: hsl(var(--h) 85% 55%);
+        --acc-soft: hsla(var(--h), 85%, 55%, .18);
+        --txt: #1b2430; --muted: rgba(27,36,48,.6);
+        --glass: rgba(255,255,255,.55); --glass2: rgba(255,255,255,.35);
+        --brd: rgba(255,255,255,.7); --shadow: 0 8px 32px rgba(31,38,135,.15);
+        background: linear-gradient(135deg, hsla(var(--h),70%,92%,.75), hsla(calc(var(--h) + 40),70%,88%,.55));
+        backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%);
+        border: 1px solid var(--brd); border-radius: 22px; box-shadow: var(--shadow);
+        color: var(--txt); padding: 16px; overflow: hidden; container-type: inline-size; font-family: var(--primary-font-family, system-ui);
+      }
+      ha-card.dark {
+        --txt: #eef3fa; --muted: rgba(238,243,250,.6);
+        --glass: rgba(255,255,255,.08); --glass2: rgba(255,255,255,.05);
+        --brd: rgba(255,255,255,.14); --shadow: 0 8px 32px rgba(0,0,0,.45);
+        background: linear-gradient(135deg, hsla(var(--h),45%,18%,.78), hsla(calc(var(--h) + 40),40%,12%,.7));
+      }
+      .head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; }
+      .title { display:flex; align-items:center; gap:8px; font-size:1.15em; font-weight:600; }
+      .title ha-icon { color: var(--acc); }
+      .chip { display:flex; align-items:center; gap:6px; padding:5px 12px; border-radius:999px;
+        background: var(--glass); border:1px solid var(--brd); font-size:.85em; font-weight:600; white-space:nowrap; }
+      .chip ha-icon { --mdc-icon-size:18px; }
+      .chip.night { color:#7c8cff; } .chip.fire { color:#ff7a2f; } .chip.summer { color:#f5b301; } .chip.normal { color: var(--acc); }
+      .tiles { display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; margin-bottom:12px; }
+      @container (min-width: 520px) { .tiles { grid-template-columns: repeat(6, 1fr); } }
+      .tile { background: var(--glass); border:1px solid var(--brd); border-radius:16px; padding:10px 6px;
+        text-align:center; cursor:pointer; transition: transform .15s, background .3s; }
+      .tile:hover { transform: translateY(-2px); }
+      .tile ha-icon { color: var(--acc); --mdc-icon-size:22px; }
+      .tile.hot ha-icon { color:#ff7a2f; animation: flick 1.2s infinite alternate; }
+      .tile.frost ha-icon { color:#6ec6ff; animation: pulse 1.4s infinite; }
+      @keyframes flick { from { transform: scale(1); } to { transform: scale(1.15) rotate(-4deg); } }
+      @keyframes pulse { 50% { opacity:.4; } }
+      .tv { font-size:1.15em; font-weight:700; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .tl { font-size:.75em; color: var(--muted); }
+      .tabs { display:flex; gap:6px; background: var(--glass2); border:1px solid var(--brd); border-radius:14px; padding:4px; margin-bottom:12px; }
+      .tab { flex:1; display:flex; align-items:center; justify-content:center; gap:6px; border:none; background:none;
+        color: var(--muted); padding:8px 4px; border-radius:10px; cursor:pointer; font: inherit; font-size:.85em; font-weight:600; }
+      .tab ha-icon { --mdc-icon-size:18px; }
+      .tab.active { background: var(--acc-soft); color: var(--txt); box-shadow: inset 0 0 0 1px var(--acc); }
+      @media (max-width: 420px) { .tab span { display:none; } }
+      .body { display:flex; flex-direction:column; gap:10px; }
+      .slider-row, .time-row, .toggle-row, .rule { background: var(--glass); border:1px solid var(--brd); border-radius:14px; padding:10px 12px; }
+      .slider-head { display:flex; justify-content:space-between; font-size:.9em; margin-bottom:6px; }
+      .val { color: var(--acc); }
+      input[type=range] { -webkit-appearance:none; appearance:none; width:100%; height:6px; border-radius:6px;
+        background: linear-gradient(90deg, var(--acc-soft), var(--acc)); outline:none; }
+      input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:22px; height:22px; border-radius:50%;
+        background:#fff; border:3px solid var(--acc); box-shadow:0 2px 8px rgba(0,0,0,.25); cursor:pointer; }
+      input[type=range]::-moz-range-thumb { width:18px; height:18px; border-radius:50%; background:#fff; border:3px solid var(--acc); cursor:pointer; }
+      .time-row, .toggle-row { display:flex; justify-content:space-between; align-items:center; font-size:.9em; }
+      .toggle-row { cursor:pointer; } .toggle-row ha-icon { --mdc-icon-size:18px; color: var(--acc); margin-right:4px; }
+      input[type=time] { background: var(--glass2); color: var(--txt); border:1px solid var(--brd); border-radius:10px;
+        padding:6px 10px; font: inherit; font-weight:700; color-scheme: ${"light dark"}; }
+      .switch { width:44px; height:24px; border-radius:12px; background: var(--glass2); border:1px solid var(--brd); position:relative; transition: background .25s; }
+      .switch i { position:absolute; top:2px; left:2px; width:18px; height:18px; border-radius:50%; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.3); transition:left .25s; }
+      .switch.on { background: var(--acc); } .switch.on i { left:22px; }
+      .rule { display:flex; flex-direction:column; gap:6px; font-size:.88em; }
+      .cond { display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:10px; opacity:.75; }
+      .cond ha-icon { --mdc-icon-size:20px; color: var(--muted); }
+      .cond.ok { opacity:1; background: hsla(140,70%,45%,.15); }
+      .cond.ok ha-icon { color: hsl(140,65%,45%); }
+      .or { text-align:center; font-size:.75em; color: var(--muted); text-transform:uppercase; letter-spacing:.1em; }
+      .hint { font-size:.85em; color: var(--muted); padding: 2px 4px; line-height:1.4; }
+      .hint b { color: var(--txt); }
+      .sub { font-size:.8em; color: var(--muted); margin-top:4px; }
+      #hist, #ldo { background: var(--glass); border:1px solid var(--brd); border-radius:14px; padding:8px; }
+      svg { width:100%; height:auto; display:block; overflow:visible; }
+      .grid { stroke: var(--muted); stroke-opacity:.18; stroke-width:1; }
+      .axis { fill: var(--muted); font-size:9px; text-anchor:middle; }
+      .axis.end { text-anchor:end; }
+      .line-p { fill:none; stroke: var(--acc); stroke-width:1.6; stroke-linejoin:round; }
+      .line-s { fill:none; stroke:#ff7a2f; stroke-width:1.4; stroke-opacity:.85; }
+      .frost { stroke:#6ec6ff; stroke-width:1; stroke-dasharray:2 2; }
+      .legend { display:flex; gap:12px; justify-content:center; font-size:.75em; color: var(--muted); margin-top:4px; }
+      .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+      .dot.p { background: var(--acc); } .dot.s { background:#ff7a2f; } .dot.f { background:#6ec6ff; }
+      .ldo-area { fill: var(--acc-soft); }
+      .ldo-line { fill:none; stroke: var(--acc); stroke-width:2.5; stroke-linejoin:round; }
+      .knot { fill:#fff; stroke: var(--acc); stroke-width:2; }
+      .cur { fill:#ff7a2f; stroke:#fff; stroke-width:2; }
+      .cur-l { stroke:#ff7a2f; stroke-dasharray:3 3; }
+      .cur-t { fill: var(--txt); font-size:10px; font-weight:700; text-anchor:middle; }
+      .muted { color: var(--muted); } .small { font-size:.8em; text-align:center; padding:12px; }
+      .missing { font-size:.8em; color:#e05050; padding:6px; }
+      .foot { text-align:right; font-size:.65em; margin-top:8px; opacity:.6; }
+    `;
+  }
+}
+
+customElements.define("heating-regulation-card", HeatingRegulationCard);
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: "heating-regulation-card",
+  name: "Régulation chauffage (gainable + poêle)",
+  description: "Pilotage des consignes, de la nuit réduite, du poêle et de la loi d'eau du gainable.",
+  preview: true,
+  documentationURL: "https://github.com/Johan854/heating-regulation-card",
+});
+
+console.info(
+  `%c HEATING-REGULATION-CARD %c v${HRC_VERSION} `,
+  "background:#1e88e5;color:#fff;font-weight:700;border-radius:4px 0 0 4px;padding:2px 6px",
+  "background:#263238;color:#fff;border-radius:0 4px 4px 0;padding:2px 6px"
+);
