@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.2.0";
+const HRC_VERSION = "1.3.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -434,7 +434,8 @@ class HeatingRegulationCard extends HTMLElement {
           ${this._slider("ldo_comp_froid", "Compensation à ext. froid", "°C", 1)}
           ${this._slider("ldo_ext_doux", "Extérieur doux (compensation 0)")}
           <div class="hint">Avec le poêle en chauffe : consigne gainable =
-            température gainable + compensation, entre consigne jour +0,5 et max.
+            température gainable + compensation arrondie au 0,5 supérieur,
+            entre consigne jour +0,5 et max.
             Maintenant : <b data-live="comp"></b> → <b data-live="consigne_calc"></b></div>`;
     }
     return "";
@@ -457,9 +458,10 @@ class HeatingRegulationCard extends HTMLElement {
     const yt = Array.from({ length: ymax * 2 + 1 }, (_, i) => i / 2).filter((v) => Number.isInteger(v) || ymax <= 2);
     const cur = isNaN(ext) ? "" : (() => {
       const c = this._computeComp(ext);
+      const cr = Math.ceil(Math.round(c * 2000) / 1000) / 2; // arrondi au 0,5 supérieur, comme le package
       return `<line x1="${X(ext)}" x2="${X(ext)}" y1="${T}" y2="${Y(0)}" class="cur-l"/>
               <circle cx="${X(ext)}" cy="${Y(c)}" r="5" class="cur"/>
-              <text x="${X(ext)}" y="${Y(c) - 9}" class="cur-t">${this._fmt(ext)}° → +${this._fmt(c, 2)}</text>`;
+              <text x="${X(ext)}" y="${Y(c) - 9}" class="cur-t">${this._fmt(ext)}° → +${this._fmt(c, 2)} ≈ +${this._fmt(cr, 1)}</text>`;
     })();
     box.innerHTML = `
       <svg viewBox="0 0 ${W} ${H}" class="ldo">
@@ -629,7 +631,7 @@ class HeatingRegulationCard extends HTMLElement {
     live("seuil_degivrages", `${this._num("seuil_degivrages", 3)}`);
     live("soufflage", `${this._fmt(this._num("soufflage"))} °C`);
     live("seuil_soufflage", `${this._fmt(this._num("seuil_soufflage"), 0)} °C`);
-    live("comp", `+${this._fmt(this._num("compensation", 0), 2)} °C`);
+    live("comp", `+${this._fmt(this._num("compensation", 0), 1)} °C`);
     live("consigne_calc", `${this._fmt(this._num("consigne_calculee"))} °C`);
 
     const condExt = this._num("ext") < this._num("seuil_ext");
