@@ -4,7 +4,39 @@
  * Fonctionne avec le package chauffage_gainable_poele.yaml
  */
 
-const HRC_VERSION = "1.0.0";
+{ // bloc isolé : aucune variable ne fuit vers les autres cartes
+const HRC_VERSION = "1.1.0";
+
+/* === NUANCE COMMUNE v2 (cartes Johan854) ===
+ * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
+ * nuance "theme" (par défaut) : suit la variable carte-nuance du thème Home Assistant ;
+ * si elle n'existe pas, la carte garde ses couleurs d'origine. Intensité : 0 = neutre, 1 = normal, 2 = très coloré. */
+const GV_NUANCES = [["braise", "Braise (rouge)", "#e0524f"], ["ocean", "Océan (bleu)", "#2f8fd8"], ["lagon", "Lagon (turquoise)", "#1fb5a8"], ["foret", "Forêt (vert)", "#3fae5a"], ["lavande", "Lavande (violet)", "#8a63d8"], ["framboise", "Framboise (rose)", "#e05597"], ["ambre", "Ambre (orange)", "#e8902c"], ["ardoise", "Ardoise (neutre)", "#7d8595"]];
+const GV_DEFAULTS = { nuance: "theme", intensite: 1 };
+const gvAccent = (c) => {
+  const p = c && c.nuance_perso;
+  if (c && c.nuance === "perso") {
+    if (Array.isArray(p) && p.length === 3) return "#" + p.map((v) => Math.max(0, Math.min(255, Math.round(+v || 0))).toString(16).padStart(2, "0")).join("");
+    if (typeof p === "string" && /^#?[0-9a-f]{6}$/i.test(p.trim())) return "#" + p.trim().replace("#", "");
+  }
+  const n = GV_NUANCES.find((x) => x[0] === (c && c.nuance));
+  return n ? n[2] : "var(--carte-nuance)";
+};
+/* Variables posées sur <ha-card> : --g-bg-x (fond dégradé teinté) et --acc-ui-x (couleur d'accent).
+ * Sans nuance (thème sans carte-nuance), elles sont invalides : chaque carte retombe alors sur ses couleurs d'origine. */
+const gvStyle = (c, dark) => {
+  const i = Number(c && c.intensite), ai = Number.isFinite(i) ? Math.max(0, Math.min(2, i)) : 1;
+  const m = (pct, base) => `color-mix(in srgb,var(--acc-ui) ${+(pct * ai).toFixed(1)}%,${base})`;
+  const bg = dark ? `linear-gradient(160deg,${m(5, "#1b1e32")} 0%,${m(11, "#1f1b2c")} 55%,${m(22, "#1c1620")} 100%)`
+    : `linear-gradient(160deg,${m(2, "#f8f9fd")} 0%,${m(5, "#eef1f8")} 55%,${m(11, "#f8f8fa")} 100%)`;
+  return `--acc-ui:${gvAccent(c)};--g-bg-x:${bg};--acc-ui-x:color-mix(in srgb,var(--acc-ui) ${dark ? "80%,#fff" : "82%,#000"})`;
+};
+const GV_FIELDS = [
+  { name: "nuance", selector: { select: { mode: "dropdown", options: [{ value: "theme", label: "Selon le thème (couleurs d'origine)" }, ...GV_NUANCES.map((n) => ({ value: n[0], label: n[1] })), { value: "perso", label: "Personnalisée" }] } } },
+  { name: "nuance_perso", selector: { color_rgb: {} } },
+  { name: "intensite", selector: { number: { min: 0, max: 2, step: 0.1, mode: "slider" } } }];
+const GV_LABELS = { nuance: "Nuance de couleur", nuance_perso: "Couleur personnalisée (nuance « Personnalisée »)", intensite: "Intensité de la nuance" };
+/* === FIN NUANCE COMMUNE === */
 
 const HRC_DEFAULT_ENTITIES = {
   ext: "sensor.station_meteo_probe_temperature",
@@ -33,6 +65,8 @@ const HRC_DEFAULT_ENTITIES = {
   heure_arret: "input_datetime.poele_heure_arret",
   heure_semaine: "input_datetime.poele_heure_matin_semaine",
   heure_weekend: "input_datetime.poele_heure_matin_weekend",
+  ventil_jour: "input_select.gainable_ventilation_jour",
+  ventil_nuit: "input_select.gainable_ventilation_nuit",
 };
 
 const HRC_TABS = [
@@ -66,7 +100,7 @@ class HeatingRegulationCard extends HTMLElement {
   }
 
   static getStubConfig() {
-    return { title: "Régulation chauffage", hue: 200 };
+    return { title: "Régulation chauffage", theme: "auto", nuance: "theme", intensite: 1 };
   }
 
   static getConfigForm() {
@@ -74,9 +108,12 @@ class HeatingRegulationCard extends HTMLElement {
       schema: [
         { name: "title", selector: { text: {} } },
         {
-          name: "hue",
-          selector: { number: { min: 0, max: 360, step: 5, mode: "slider" } },
+          name: "theme",
+          selector: { select: { mode: "dropdown", options: [
+            { value: "auto", label: "Automatique (thème de Home Assistant)" },
+            { value: "light", label: "Clair" }, { value: "dark", label: "Sombre" } ] } },
         },
+        ...GV_FIELDS,
         {
           name: "default_tab",
           selector: {
@@ -109,8 +146,9 @@ class HeatingRegulationCard extends HTMLElement {
       ],
       computeLabel: (s) =>
         ({
+          ...GV_LABELS,
           title: "Titre",
-          hue: "Nuance de couleur",
+          theme: "Thème",
           default_tab: "Onglet par défaut",
           show_history: "Afficher la courbe de la nuit",
           history_hours: "Durée de la courbe (heures)",
@@ -129,7 +167,8 @@ class HeatingRegulationCard extends HTMLElement {
   setConfig(config) {
     this._config = {
       title: "Régulation chauffage",
-      hue: 200,
+      ...GV_DEFAULTS,
+      theme: "auto",
       default_tab: "consignes",
       show_history: true,
       history_hours: 12,
@@ -175,6 +214,15 @@ class HeatingRegulationCard extends HTMLElement {
     const s = this._st(key);
     if (!s) return "";
     return (s.state || "").slice(0, 5);
+  }
+
+  _isDark() {
+    const t = this._config && this._config.theme;
+    if (t === "dark") return true;
+    if (t === "light") return false;
+    const dm = this._hass && this._hass.themes && this._hass.themes.darkMode;
+    if (typeof dm === "boolean") return dm;
+    return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
   }
 
   _computeComp(ext) {
@@ -310,6 +358,18 @@ class HeatingRegulationCard extends HTMLElement {
       </div>`;
   }
 
+  _selectRow(key, label, icon) {
+    const s = this._st(key);
+    if (!s) return `<div class="row missing">${label} : <code>${this._ent[key]}</code> introuvable</div>`;
+    return `
+      <div class="time-row">
+        <span><ha-icon icon="${icon}"></ha-icon> ${label}</span>
+        <select data-select="${key}">
+          ${(s.attributes.options || []).map((o) => `<option value="${o}" ${o === s.state ? "selected" : ""}>${o}</option>`).join("")}
+        </select>
+      </div>`;
+  }
+
   _timeRow(key, label) {
     const s = this._st(key);
     if (!s) return `<div class="row missing">${label} : <code>${this._ent[key]}</code> introuvable</div>`;
@@ -327,6 +387,7 @@ class HeatingRegulationCard extends HTMLElement {
           ${this._slider("consigne_jour", "Consigne jour")}
           ${this._slider("consigne_nuit", "Consigne nuit réduite")}
           ${this._slider("consigne_max", "Consigne max avec le poêle")}
+          ${this._selectRow("ventil_jour", "Ventilation jour", "mdi:fan")}
           <div class="hint">Consigne actuelle du gainable :
             <b data-live="gainable_target"></b>, ventilation <b data-live="gainable_fan"></b></div>`;
       case "nuit":
@@ -342,6 +403,7 @@ class HeatingRegulationCard extends HTMLElement {
           ${this._slider("seuil_ext", "Bascule si extérieur sous")}
           ${this._slider("seuil_degivrages", "Après N dégivrages", "", 0)}
           ${this._slider("seuil_soufflage", "… et soufflage au-dessus de", "°C", 0)}
+          ${this._selectRow("ventil_nuit", "Ventilation en nuit réduite", "mdi:fan-chevron-up")}
           ${this._config.show_history ? `<div class="sub">Courbe des ${this._config.history_hours} dernières heures</div><div id="hist"></div>` : ""}`;
       case "poele":
         return `
@@ -404,12 +466,11 @@ class HeatingRegulationCard extends HTMLElement {
 
   _render() {
     if (!this._hass || !this._config) return;
-    const hue = Number(this._config.hue) || 200;
-    const dark = this._hass.themes?.darkMode ?? window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const dark = this._isDark();
     this._dark = dark;
     this.shadowRoot.innerHTML = `
       <style>${this._css()}</style>
-      <ha-card class="${dark ? "dark" : "light"}" style="--h:${hue}">
+      <ha-card class="${dark ? "dark" : "light"}" style="${gvStyle(this._config, dark)}">
         <div class="head">
           <div class="title">
             <ha-icon icon="mdi:home-thermometer"></ha-icon>
@@ -474,6 +535,11 @@ class HeatingRegulationCard extends HTMLElement {
     r.querySelectorAll("[data-time]").forEach((inp) =>
       inp.addEventListener("change", () => this._setTime(inp.dataset.time, inp.value))
     );
+    r.querySelectorAll("[data-select]").forEach((sel) =>
+      sel.addEventListener("change", () =>
+        this._hass.callService("input_select", "select_option", { entity_id: this._ent[sel.dataset.select], option: sel.value })
+      )
+    );
     r.querySelectorAll("[data-toggle]").forEach((row) =>
       row.addEventListener("click", () => this._toggle(row.dataset.toggle))
     );
@@ -493,8 +559,7 @@ class HeatingRegulationCard extends HTMLElement {
   _update() {
     const r = this.shadowRoot;
     if (!r || !this._hass) return;
-    const dark = this._hass.themes?.darkMode;
-    if (dark !== undefined && dark !== this._dark) return this._render();
+    if (this._isDark() !== this._dark) return this._render();
 
     // chip de mode
     const m = this._mode();
@@ -535,6 +600,11 @@ class HeatingRegulationCard extends HTMLElement {
       const v = this._time(inp.dataset.time);
       if (v && inp.value !== v) inp.value = v;
     });
+    r.querySelectorAll("[data-select]").forEach((sel) => {
+      if (this.shadowRoot.activeElement === sel) return;
+      const v = this._st(sel.dataset.select)?.state;
+      if (v && sel.value !== v) sel.value = v;
+    });
     r.querySelectorAll("[data-switch]").forEach((sw) => sw.classList.toggle("on", this._on(sw.dataset.switch)));
 
     // valeurs en direct
@@ -562,24 +632,32 @@ class HeatingRegulationCard extends HTMLElement {
   _css() {
     return `
       :host { display:block; }
-      ha-card {
-        display:block; box-sizing:border-box;
-        --acc: hsl(var(--h) 85% 55%);
-        --acc-soft: hsla(var(--h), 85%, 55%, .18);
-        --txt: #1b2430; --muted: rgba(27,36,48,.6);
-        --glass: rgba(255,255,255,.55); --glass2: rgba(255,255,255,.35);
-        --brd: rgba(255,255,255,.7); --shadow: 0 8px 32px rgba(31,38,135,.15);
-        background: linear-gradient(135deg, hsla(var(--h),70%,92%,.75), hsla(calc(var(--h) + 40),70%,88%,.55));
-        backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%);
-        border: 1px solid var(--brd); border-radius: 22px; box-shadow: var(--shadow);
-        color: var(--txt); padding: 16px; overflow: hidden; container-type: inline-size; font-family: var(--primary-font-family, system-ui);
+      ha-card.light {
+        --acc: var(--acc-ui-x, #0f8fc4);
+        --txt:#1c2030; --muted:#5d6477;
+        --glass:rgba(255,255,255,.7); --glass2:rgba(20,24,40,.06);
+        --brd:rgba(20,24,40,.1); --card-brd:rgba(20,24,40,.12); --shadow:0 .4em 1.4em rgba(20,24,40,.12);
+        --bg: var(--g-bg-x, linear-gradient(160deg,#f8f9fd 0%,#eef1f8 55%,#f8eff0 100%));
       }
       ha-card.dark {
-        --txt: #eef3fa; --muted: rgba(238,243,250,.6);
-        --glass: rgba(255,255,255,.08); --glass2: rgba(255,255,255,.05);
-        --brd: rgba(255,255,255,.14); --shadow: 0 8px 32px rgba(0,0,0,.45);
-        background: linear-gradient(135deg, hsla(var(--h),45%,18%,.78), hsla(calc(var(--h) + 40),40%,12%,.7));
+        --acc: var(--acc-ui-x, #4fc3f7);
+        --txt:#f4f6fb; --muted:#a9afc0;
+        --glass:rgba(255,255,255,.07); --glass2:rgba(255,255,255,.09);
+        --brd:rgba(255,255,255,.13); --card-brd:rgba(255,255,255,.14); --shadow:0 .6em 2em rgba(0,0,0,.35);
+        --bg: var(--g-bg-x, linear-gradient(160deg,#1b1e32 0%,#241a2a 55%,#2d1519 100%));
       }
+      ha-card {
+        display:block; box-sizing:border-box;
+        --acc-soft: color-mix(in srgb, var(--acc) 18%, transparent);
+        background: var(--bg); border:1px solid var(--card-brd); border-radius:24px; box-shadow: var(--shadow);
+        color: var(--txt); padding:16px; overflow:hidden; container-type:inline-size; font-family: var(--primary-font-family, system-ui);
+      }
+      .tile, .tabs, .slider-row, .time-row, .toggle-row, .rule, #hist, #ldo, .chip {
+        -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%);
+      }
+      select { background: var(--glass2); color: var(--txt); border:1px solid var(--brd); border-radius:10px;
+        padding:6px 10px; font: inherit; font-weight:700; color-scheme: light dark; }
+      .time-row ha-icon { --mdc-icon-size:18px; color: var(--acc); margin-right:4px; }
       .head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; }
       .title { display:flex; align-items:center; gap:8px; font-size:1.15em; font-weight:600; }
       .title ha-icon { color: var(--acc); }
@@ -670,3 +748,4 @@ console.info(
   "background:#1e88e5;color:#fff;font-weight:700;border-radius:4px 0 0 4px;padding:2px 6px",
   "background:#263238;color:#fff;border-radius:0 4px 4px 0;padding:2px 6px"
 );
+}

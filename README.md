@@ -4,15 +4,16 @@ Carte Lovelace pour piloter la régulation **gainable + poêle à granulés** du
 `chauffage_gainable_poele.yaml` : consignes, bascule en nuit réduite, horaires du poêle
 et pseudo loi d'eau du gainable.
 
-Style verre, thème clair/sombre automatique, nuance de couleur au choix, éditeur visuel, en français.
+Style verre, thème clair/sombre automatique, même bloc de nuance que les autres cartes Johan854 (nuance du thème, nuances prédéfinies ou personnalisée, intensité), éditeur visuel, en français.
 
 ![Aperçu sombre](images/apercu-sombre.png)
 ![Aperçu clair](images/apercu-clair.png)
+![Nuance lavande](images/apercu-lavande.png)
 
 ## Onglets
-- **Consignes** : consigne jour, nuit réduite, max avec le poêle.
+- **Consignes** : consigne jour, nuit réduite, max avec le poêle, ventilation de jour.
 - **Nuit** : seuils de bascule (extérieur, dégivrages, soufflage), conditions en direct
-  (vert = remplie) et courbe puissance / soufflage avec les dégivrages repérés.
+  (vert = remplie), ventilation en nuit réduite et courbe puissance / soufflage avec les dégivrages repérés.
 - **Poêle** : mode hiver, heures d'arrêt et de marche, seuil extérieur, seuil de maintien PAC.
 - **Loi d'eau** : courbe de compensation selon l'extérieur, point de fonctionnement actuel,
   aperçu en direct pendant le réglage.
@@ -27,7 +28,10 @@ Les tuiles du haut ouvrent la fiche de l'entité au clic.
 ```yaml
 type: custom:heating-regulation-card
 title: Régulation chauffage
-hue: 200            # nuance de couleur (0-360)
+theme: auto         # auto | light | dark
+nuance: theme       # theme | braise | ocean | lagon | foret | lavande | framboise | ambre | ardoise | perso
+# nuance_perso: [138, 99, 216]   # si nuance: perso
+intensite: 1        # 0 = neutre, 1 = normal, 2 = très coloré
 default_tab: nuit   # consignes | nuit | poele | loi
 show_history: true
 history_hours: 12
