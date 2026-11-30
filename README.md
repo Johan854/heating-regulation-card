@@ -12,7 +12,8 @@ Style verre, thème clair/sombre automatique, même bloc de nuance que les autre
 
 ## Onglets
 - **Consignes** : consigne jour, nuit réduite, max avec le poêle, ventilation de jour.
-- **Nuit** : seuils de bascule (extérieur, dégivrages, soufflage), conditions en direct
+- **Nuit** : heures de début du comptage des dégivrages (lendemain travaillé / repos-vacances),
+  interrupteur « comptage actif », seuils de bascule (extérieur, dégivrages, soufflage), conditions en direct
   (vert = remplie), ventilation en nuit réduite et courbe puissance / soufflage avec les dégivrages repérés.
 - **Poêle** : mode hiver, heures d'arrêt et de marche, seuil extérieur, seuil de maintien PAC.
 - **Loi d'eau** : courbe de compensation selon l'extérieur, point de fonctionnement actuel,

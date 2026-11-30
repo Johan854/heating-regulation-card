@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.1.0";
+const HRC_VERSION = "1.2.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -65,6 +65,9 @@ const HRC_DEFAULT_ENTITIES = {
   heure_arret: "input_datetime.poele_heure_arret",
   heure_semaine: "input_datetime.poele_heure_matin_semaine",
   heure_weekend: "input_datetime.poele_heure_matin_weekend",
+  comptage: "input_boolean.gainable_comptage_degivrages",
+  debut_semaine: "input_datetime.gainable_debut_comptage_semaine",
+  debut_repos: "input_datetime.gainable_debut_comptage_repos",
   ventil_jour: "input_select.gainable_ventilation_jour",
   ventil_nuit: "input_select.gainable_ventilation_nuit",
 };
@@ -400,6 +403,14 @@ class HeatingRegulationCard extends HTMLElement {
               <span><b data-live="degivrages"></b> dégivrages sur <b data-live="seuil_degivrages"></b>
               et soufflage <b data-live="soufflage"></b> &gt; <b data-live="seuil_soufflage"></b></span></div>
           </div>
+          <div class="sub">Fenêtre de comptage et de bascule</div>
+          ${this._timeRow("debut_semaine", "Début, lendemain travaillé")}
+          ${this._timeRow("debut_repos", "Début, lendemain repos / vacances")}
+          ${this._st("comptage") ? `<div class="toggle-row" data-toggle="comptage">
+            <span><ha-icon icon="mdi:counter"></ha-icon> Comptage actif</span>
+            <div class="switch ${this._on("comptage") ? "on" : ""}" data-switch="comptage"><i></i></div>
+          </div>` : `<div class="row missing">Comptage : <code>${this._ent.comptage}</code> introuvable</div>`}
+          <div class="hint">Actif de l'heure de début jusqu'à la marche du poêle le matin (09:30 au plus tard).</div>
           ${this._slider("seuil_ext", "Bascule si extérieur sous")}
           ${this._slider("seuil_degivrages", "Après N dégivrages", "", 0)}
           ${this._slider("seuil_soufflage", "… et soufflage au-dessus de", "°C", 0)}
