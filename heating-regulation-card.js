@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.4.0";
+const HRC_VERSION = "1.5.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -76,11 +76,11 @@ const HRC_DEFAULT_ENTITIES = {
 /* Températures affichées dans l'onglet Bilan (remplaçables par bilan_temperatures) */
 const HRC_BILAN_TEMPS = [
   { entity: "sensor.station_meteo_probe_temperature", name: "Extérieur", min: true },
-  { entity: "sensor.sonde_cuisine_temperature", name: "Cuisine" },
-  { entity: "sensor.sonde_suite_temperature", name: "Suite" },
-  { entity: "sensor.sonde_shaun_temperature", name: "Chambre Shaun" },
-  { entity: "sensor.sonde_logan_temperature", name: "Chambre Logan" },
-  { entity: "sensor.sonde_sdj_tele_temperature", name: "Salle TV" },
+  { entity: "sensor.esp_suite_temperature_salle_de_bain_suite", name: "SdB suite" },
+  { entity: "sensor.echo_dot_logan_temperature_2", name: "Chambre Logan" },
+  { entity: "sensor.echo_dot_shaun_temperature_2", name: "Chambre Shaun" },
+  { entity: "sensor.esp_volet_combles_temperature_caisson_reprise_gainable", name: "Caisson reprise" },
+  { entity: "sensor.esp_volet_combles_temperature_soufflage_gainable", name: "Soufflage", max: true },
 ];
 
 const HRC_TABS = [
@@ -89,6 +89,7 @@ const HRC_TABS = [
   { id: "poele", label: "Poêle", icon: "mdi:fireplace" },
   { id: "loi", label: "Loi d'eau", icon: "mdi:chart-line" },
   { id: "bilan", label: "Bilan", icon: "mdi:chart-box-outline" },
+  { id: "repart", label: "Répartition", icon: "mdi:chart-histogram" },
 ];
 
 const HRC_POELE_FR = {
@@ -113,6 +114,7 @@ class HeatingRegulationCard extends HTMLElement {
     this._historyTs = 0;
     this._bilan = null;
     this._bilanTs = 0;
+    this._rpSel = "nuit_cur";
     this._dragging = new Set();
   }
 
@@ -204,7 +206,7 @@ class HeatingRegulationCard extends HTMLElement {
     if (!this._built) this._render();
     else this._update();
     this._maybeFetchHistory();
-    if (this._tab === "bilan") this._maybeFetchBilan();
+    if (this._tab === "bilan" || this._tab === "repart") this._maybeFetchBilan();
   }
 
   getCardSize() {
@@ -357,14 +359,14 @@ class HeatingRegulationCard extends HTMLElement {
       const nuit = pick("nuit"), jour = pick("jour");
       // 2. statistiques 5 min : énergie (variation) et températures (moyenne / min)
       const temps = this._bilanTemps();
-      const ids = [this._ent.energie, ...temps.map((x) => x.entity)];
+      const ids = [this._ent.energie, this._ent.puissance, ...temps.map((x) => x.entity)];
       const stats = await this._hass.callWS({
         type: "recorder/statistics_during_period",
         start_time: new Date(start).toISOString(),
         end_time: new Date(now).toISOString(),
         statistic_ids: ids,
         period: "5minute",
-        types: ["change", "mean", "min"],
+        types: ["change", "mean", "min", "max"],
       });
       const ts = (v) => (typeof v === "number" ? (v < 1e12 ? v * 1000 : v) : Date.parse(v));
       const deg = (hist[this._ent.degivrages] || []).map((p) => ({ t: (p.lu || p.lc) * 1000, v: parseFloat(p.s) }));
@@ -378,7 +380,8 @@ class HeatingRegulationCard extends HTMLElement {
           const rows = (stats[x.entity] || []).filter(inP).filter((r) => r.mean != null);
           const mean = rows.length ? rows.reduce((a, r) => a + r.mean, 0) / rows.length : NaN;
           const vmin = rows.length ? Math.min(...rows.map((r) => (r.min != null ? r.min : r.mean))) : NaN;
-          return { mean, vmin };
+          const vmax = rows.length ? Math.max(...rows.map((r) => (r.max != null ? r.max : r.mean))) : NaN;
+          return { mean, vmin, vmax };
         });
         let d = NaN;
         if (per.type === "nuit") {
@@ -390,12 +393,14 @@ class HeatingRegulationCard extends HTMLElement {
       this._bilan = {
         nuit: { prev: calc(nuit.prev), cur: calc(nuit.cur) },
         jour: { prev: calc(jour.prev), cur: calc(jour.cur) },
+        raw: { stats, ts, per: { nuit_prev: nuit.prev, nuit_cur: nuit.cur, jour_prev: jour.prev, jour_cur: jour.cur } },
       };
     } catch (e) {
       this._bilan = { error: String(e && e.message ? e.message : e) };
     }
     this._bilanBusy = false;
     if (this._tab === "bilan") this._renderBilan();
+    if (this._tab === "repart") this._renderRepart();
   }
 
   _renderBilan() {
@@ -423,13 +428,65 @@ class HeatingRegulationCard extends HTMLElement {
             ${row("Consommation", (p) => `<b>${this._fmt(p.kwh, 2)} kWh</b>`, "hl")}
             ${row("Puissance moyenne", (p) => `${isNaN(p.kw) ? "–" : Math.round(p.kw * 1000) + " W"}`)}
             ${title === "Nuit" ? row("Dégivrages", (p) => (isNaN(p.deg) ? "–" : `${p.deg}`)) : ""}
-            ${temps.map((x, i) => row(`${x.name || x.entity}${x.min ? " <span class=\"muted\">(min)</span>" : ""}`,
-                (p) => { const v = p.temps[i]; return isNaN(v.mean) ? "–" : `${this._fmt(v.mean)}°${x.min ? ` <span class="muted">(${this._fmt(v.vmin)}°)</span>` : ""}`; },
+            ${temps.map((x, i) => row(`${x.name || x.entity}${x.min ? " <span class=\"muted\">(min)</span>" : x.max ? " <span class=\"muted\">(max)</span>" : ""}`,
+                (p) => { const v = p.temps[i]; return isNaN(v.mean) ? "–" : `${this._fmt(v.mean)}°${x.min ? ` <span class="muted">(${this._fmt(v.vmin)}°)</span>` : x.max ? ` <span class="muted">(${this._fmt(v.vmax)}°)</span>` : ""}`; },
                 i === 0 ? "sep" : "")).join("")}
           </table>
         </div>`;
     };
     box.innerHTML = block("Nuit", "mdi:weather-night", this._bilan.nuit) + block("Jour", "mdi:white-balance-sunny", this._bilan.jour);
+  }
+
+  _renderRepart() {
+    const box = this.shadowRoot.getElementById("repart");
+    if (!box || !this._bilan) return;
+    if (this._bilan.error) {
+      box.innerHTML = `<div class="row missing">Répartition indisponible : ${this._bilan.error}</div>`;
+      return;
+    }
+    const { stats, ts, per } = this._bilan.raw;
+    if (!per[this._rpSel]) {
+      const first = ["nuit_cur", "jour_cur", "nuit_prev", "jour_prev"].find((k) => per[k]);
+      if (first) {
+        this._rpSel = first;
+        this.shadowRoot.querySelectorAll("[data-rp]").forEach((x) => x.classList.toggle("on", x.dataset.rp === first));
+      }
+    }
+    const p = per[this._rpSel];
+    if (!p) {
+      box.innerHTML = `<div class="muted small">Pas encore de données pour cette période.</div>`;
+      return;
+    }
+    const inP = (r) => { const t = ts(r.start); return t >= p.start - 150000 && t < p.end - 150000; };
+    const dur = (min) => (min >= 60 ? `${Math.floor(min / 60)} h${min % 60 ? String(min % 60).padStart(2, "0") : ""}` : `${min} min`);
+    const series = [
+      ...this._bilanTemps().map((x) => ({ id: x.entity, name: x.name || x.entity, unit: "°", steps: [0.5, 1, 2, 5, 10] })),
+      { id: this._ent.puissance, name: "Puissance gainable", unit: " W", steps: [100, 200, 250, 500, 1000], power: true },
+    ];
+    const W = 320, H = 92, L = 4, B = 16, T = 12;
+    const hist = (sr) => {
+      const vals = (stats[sr.id] || []).filter(inP).map((r) => r.mean).filter((v) => v != null && !isNaN(v));
+      if (!vals.length) return `<div class="hgram"><div class="hg-h">${sr.name}</div><div class="muted small">Pas de relevés.</div></div>`;
+      const lo = Math.min(...vals), hi = Math.max(...vals);
+      const step = sr.steps.find((st) => (Math.floor(hi / st) - Math.floor(lo / st) + 1) <= 12) || sr.steps[sr.steps.length - 1];
+      const b0 = Math.floor(lo / step), n = Math.floor(hi / step) - b0 + 1;
+      const cnt = Array(n).fill(0);
+      vals.forEach((v) => cnt[Math.min(n - 1, Math.floor(v / step) - b0)]++);
+      const maxC = Math.max(...cnt), bw = (W - 2 * L) / n;
+      const mean = vals.reduce((a, v) => a + v, 0) / vals.length;
+      const dg = step < 1 ? 1 : 0;
+      const lbl = (i) => sr.power ? `${(b0 + i) * step}` : this._fmt((b0 + i) * step, dg);
+      const bars = cnt.map((c, i) => {
+        const h = maxC ? (c / maxC) * (H - B - T) : 0, x = L + i * bw, y = H - B - h;
+        return `<rect x="${(x + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="2" class="hg-bar"><title>${lbl(i)} à ${sr.power ? (b0 + i + 1) * step : this._fmt((b0 + i + 1) * step, dg)}${sr.unit} : ${dur(c * 5)}</title></rect>
+          ${c ? `<text x="${(x + bw / 2).toFixed(1)}" y="${(y - 3).toFixed(1)}" class="hg-v">${dur(c * 5)}</text>` : ""}
+          ${n <= 8 || i % 2 === 0 ? `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 4}" class="hg-x">${lbl(i)}</text>` : ""}`;
+      }).join("");
+      return `<div class="hgram">
+        <div class="hg-h">${sr.name}<span class="muted">moy. ${sr.power ? Math.round(mean) : this._fmt(mean)}${sr.unit} · pas ${sr.power ? step : this._fmt(step, dg)}${sr.unit}</span></div>
+        <svg viewBox="0 0 ${W} ${H}" class="hg">${bars}</svg></div>`;
+    };
+    box.innerHTML = series.map(hist).join("");
   }
 
   _renderHistory() {
@@ -568,6 +625,13 @@ class HeatingRegulationCard extends HTMLElement {
         return `<div id="bilan"><div class="muted small">Calcul du bilan…</div></div>
           <div class="hint">Nuit = comptage des dégivrages actif (début réglé le soir → marche du poêle
             le matin), jour = le reste. Moyennes sur les relevés de 5 min.</div>`;
+      case "repart":
+        return `<div class="chips" id="rp-sel">
+            ${[["nuit_cur", "Nuit en cours"], ["nuit_prev", "Nuit préc."], ["jour_cur", "Jour en cours"], ["jour_prev", "Jour préc."]]
+              .map(([k, l]) => `<button class="pchip ${k === this._rpSel ? "on" : ""}" data-rp="${k}">${l}</button>`).join("")}
+          </div>
+          <div id="repart"><div class="muted small">Calcul…</div></div>
+          <div class="hint">Temps passé dans chaque plage de valeur, d'après les relevés de 5 min.</div>`;
       case "loi":
         return `
           <div id="ldo"></div>
@@ -652,6 +716,7 @@ class HeatingRegulationCard extends HTMLElement {
     this._update();
     if (this._tab === "nuit") this._renderHistory();
     if (this._tab === "bilan") { this._bilan ? this._renderBilan() : null; this._maybeFetchBilan(true); }
+    if (this._tab === "repart") { this._bilan ? this._renderRepart() : null; this._maybeFetchBilan(true); }
   }
 
   _tile(key, icon, label) {
@@ -694,6 +759,13 @@ class HeatingRegulationCard extends HTMLElement {
       sel.addEventListener("change", () =>
         this._hass.callService("input_select", "select_option", { entity_id: this._ent[sel.dataset.select], option: sel.value })
       )
+    );
+    r.querySelectorAll("[data-rp]").forEach((b) =>
+      b.addEventListener("click", () => {
+        this._rpSel = b.dataset.rp;
+        r.querySelectorAll("[data-rp]").forEach((x) => x.classList.toggle("on", x === b));
+        this._renderRepart();
+      })
     );
     r.querySelectorAll("[data-toggle]").forEach((row) =>
       row.addEventListener("click", () => this._toggle(row.dataset.toggle))
@@ -838,6 +910,7 @@ class HeatingRegulationCard extends HTMLElement {
       .tab ha-icon { --mdc-icon-size:18px; }
       .tab.active { background: var(--acc-soft); color: var(--txt); box-shadow: inset 0 0 0 1px var(--acc); }
       @media (max-width: 420px) { .tab span { display:none; } }
+      @container (max-width: 560px) { .tab:not(.active) span { display:none; } .tab:not(.active) { flex:0 0 auto; padding-left:10px; padding-right:10px; } .tab.active span { display:inline; } }
       .body { display:flex; flex-direction:column; gap:10px; }
       .slider-row, .time-row, .toggle-row, .rule { background: var(--glass); border:1px solid var(--brd); border-radius:14px; padding:10px 12px; }
       .slider-head { display:flex; justify-content:space-between; font-size:.9em; margin-bottom:6px; }
@@ -863,6 +936,16 @@ class HeatingRegulationCard extends HTMLElement {
       .hint { font-size:.85em; color: var(--muted); padding: 2px 4px; line-height:1.4; }
       .hint b { color: var(--txt); }
       .sub { font-size:.8em; color: var(--muted); margin-top:4px; }
+      .chips { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
+      .pchip { font:inherit; font-size:.8em; padding:5px 10px; border-radius:14px; border:1px solid var(--brd); background: var(--glass2); color: var(--muted); cursor:pointer; }
+      .pchip.on { background: var(--acc); color:#fff; border-color: transparent; }
+      .hgram { background: var(--glass); border:1px solid var(--brd); border-radius:14px; padding:8px 10px 4px; margin-bottom:8px; }
+      .hg-h { display:flex; justify-content:space-between; align-items:baseline; font-weight:600; font-size:.9em; }
+      .hg-h .muted { font-weight:400; font-size:.85em; }
+      .hg { width:100%; height:auto; display:block; }
+      .hg-bar { fill: var(--acc); opacity:.85; }
+      .hg-v { font-size:7px; fill: var(--txt); text-anchor:middle; }
+      .hg-x { font-size:7.5px; fill: var(--muted); text-anchor:middle; }
       .bilan { background: var(--glass); border:1px solid var(--brd); border-radius:14px; padding:10px 12px; margin-bottom:10px; }
       .bilan-h { display:flex; align-items:center; gap:6px; font-weight:600; margin-bottom:4px; }
       .bilan-h ha-icon { --mdc-icon-size:18px; color: var(--acc); }

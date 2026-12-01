@@ -21,6 +21,8 @@ Style verre, thème clair/sombre automatique, même bloc de nuance que les autre
 - **Bilan** : nuit précédente / en cours et journée précédente / en cours : durée, consommation
   du gainable (kWh), puissance moyenne, dégivrages, températures moyennes (extérieur avec son minimum).
   Nuit = interrupteur « comptage actif » du package à `on`, jour = le reste.
+- **Répartition** : histogrammes du temps passé dans chaque plage de température et de puissance,
+  pour la nuit ou la journée (en cours ou précédente).
 
 Les tuiles du haut ouvrent la fiche de l'entité au clic.
 
@@ -36,7 +38,7 @@ theme: auto         # auto | light | dark
 nuance: theme       # theme | braise | ocean | lagon | foret | lavande | framboise | ambre | ardoise | perso
 # nuance_perso: [138, 99, 216]   # si nuance: perso
 intensite: 1        # 0 = neutre, 1 = normal, 2 = très coloré
-default_tab: nuit   # consignes | nuit | poele | loi | bilan
+default_tab: nuit   # consignes | nuit | poele | loi | bilan | repart
 show_history: true
 history_hours: 12
 # entities:         # facultatif, pour remplacer les entités par défaut
@@ -46,8 +48,9 @@ history_hours: 12
 #   - entity: sensor.station_meteo_probe_temperature
 #     name: Extérieur
 #     min: true                   # affiche aussi le minimum
-#   - entity: sensor.sonde_cuisine_temperature
-#     name: Cuisine
+#   - entity: sensor.esp_volet_combles_temperature_soufflage_gainable
+#     name: Soufflage
+#     max: true                   # affiche aussi le maximum
 ```
 
 Les entités par défaut sont celles créées par le package `chauffage_gainable_poele.yaml`.
