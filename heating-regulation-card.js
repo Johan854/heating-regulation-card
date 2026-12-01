@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.3.0";
+const HRC_VERSION = "1.4.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -70,13 +70,25 @@ const HRC_DEFAULT_ENTITIES = {
   debut_repos: "input_datetime.gainable_debut_comptage_repos",
   ventil_jour: "input_select.gainable_ventilation_jour",
   ventil_nuit: "input_select.gainable_ventilation_nuit",
+  energie: "sensor.clim",
 };
+
+/* Températures affichées dans l'onglet Bilan (remplaçables par bilan_temperatures) */
+const HRC_BILAN_TEMPS = [
+  { entity: "sensor.station_meteo_probe_temperature", name: "Extérieur", min: true },
+  { entity: "sensor.sonde_cuisine_temperature", name: "Cuisine" },
+  { entity: "sensor.sonde_suite_temperature", name: "Suite" },
+  { entity: "sensor.sonde_shaun_temperature", name: "Chambre Shaun" },
+  { entity: "sensor.sonde_logan_temperature", name: "Chambre Logan" },
+  { entity: "sensor.sonde_sdj_tele_temperature", name: "Salle TV" },
+];
 
 const HRC_TABS = [
   { id: "consignes", label: "Consignes", icon: "mdi:thermostat" },
   { id: "nuit", label: "Nuit", icon: "mdi:weather-night" },
   { id: "poele", label: "Poêle", icon: "mdi:fireplace" },
   { id: "loi", label: "Loi d'eau", icon: "mdi:chart-line" },
+  { id: "bilan", label: "Bilan", icon: "mdi:chart-box-outline" },
 ];
 
 const HRC_POELE_FR = {
@@ -99,6 +111,8 @@ class HeatingRegulationCard extends HTMLElement {
     this._tab = null;
     this._history = null;
     this._historyTs = 0;
+    this._bilan = null;
+    this._bilanTs = 0;
     this._dragging = new Set();
   }
 
@@ -144,6 +158,7 @@ class HeatingRegulationCard extends HTMLElement {
             { name: "poele", selector: { entity: { domain: "climate" } } },
             { name: "poele_status", selector: { entity: { domain: "sensor" } } },
             { name: "hiver", selector: { entity: { domain: "input_boolean" } } },
+            { name: "energie", selector: { entity: { domain: "sensor", device_class: "energy" } } },
           ],
         },
       ],
@@ -163,6 +178,7 @@ class HeatingRegulationCard extends HTMLElement {
           poele: "Poêle (climate)",
           poele_status: "Statut du poêle",
           hiver: "Interrupteur été / hiver",
+          energie: "Énergie gainable (kWh, onglet Bilan)",
         })[s.name] || s.name,
     };
   }
@@ -188,6 +204,7 @@ class HeatingRegulationCard extends HTMLElement {
     if (!this._built) this._render();
     else this._update();
     this._maybeFetchHistory();
+    if (this._tab === "bilan") this._maybeFetchBilan();
   }
 
   getCardSize() {
@@ -293,6 +310,126 @@ class HeatingRegulationCard extends HTMLElement {
     } catch (e) {
       this._history = null;
     }
+  }
+
+  /* ---------- bilan nuit / jour ---------- */
+  _bilanTemps() {
+    const t = this._config.bilan_temperatures;
+    return Array.isArray(t) && t.length ? t.map((x) => (typeof x === "string" ? { entity: x } : x)) : HRC_BILAN_TEMPS;
+  }
+
+  async _maybeFetchBilan(force = false) {
+    if (!this._hass || this._bilanBusy) return;
+    const now = Date.now();
+    if (!force && now - this._bilanTs < 5 * 60 * 1000) return;
+    if (force && this._bilan && now - this._bilanTs < 60 * 1000) return;
+    this._bilanTs = now;
+    this._bilanBusy = true;
+    try {
+      const start = now - 72 * 3600 * 1000;
+      // 1. périodes : historique de l'interrupteur "comptage actif"
+      const hist = await this._hass.callWS({
+        type: "history/history_during_period",
+        start_time: new Date(start).toISOString(),
+        entity_ids: [this._ent.comptage, this._ent.degivrages],
+        minimal_response: true,
+        no_attributes: true,
+      });
+      const pts = (hist[this._ent.comptage] || [])
+        .map((p) => ({ t: (p.lu || p.lc) * 1000, on: p.s === "on", ok: p.s === "on" || p.s === "off" }))
+        .filter((p) => p.ok);
+      const periods = [];
+      for (const p of pts) {
+        const type = p.on ? "nuit" : "jour";
+        const last = periods[periods.length - 1];
+        if (last && last.type === type) continue; // redémarrage HA : même état, on prolonge
+        if (last) last.end = p.t;
+        periods.push({ type, start: p.t, end: now });
+      }
+      if (periods.length) periods[0].partial = true; // début coupé par la fenêtre de 72 h
+      const pick = (type) => {
+        const l = periods.filter((x) => x.type === type);
+        const cur = periods.length && periods[periods.length - 1].type === type ? l.pop() : null;
+        let prev = l.pop() || null;
+        if (prev && prev.partial) prev = null;
+        return { cur, prev };
+      };
+      const nuit = pick("nuit"), jour = pick("jour");
+      // 2. statistiques 5 min : énergie (variation) et températures (moyenne / min)
+      const temps = this._bilanTemps();
+      const ids = [this._ent.energie, ...temps.map((x) => x.entity)];
+      const stats = await this._hass.callWS({
+        type: "recorder/statistics_during_period",
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(now).toISOString(),
+        statistic_ids: ids,
+        period: "5minute",
+        types: ["change", "mean", "min"],
+      });
+      const ts = (v) => (typeof v === "number" ? (v < 1e12 ? v * 1000 : v) : Date.parse(v));
+      const deg = (hist[this._ent.degivrages] || []).map((p) => ({ t: (p.lu || p.lc) * 1000, v: parseFloat(p.s) }));
+      const calc = (per) => {
+        if (!per) return null;
+        const inP = (r) => { const t = ts(r.start); return t >= per.start - 150000 && t < per.end - 150000; };
+        const rowsE = (stats[this._ent.energie] || []).filter(inP);
+        const kwh = rowsE.reduce((a, r) => a + (Number(r.change) || 0), 0);
+        const h = (per.end - per.start) / 3600000;
+        const t = temps.map((x) => {
+          const rows = (stats[x.entity] || []).filter(inP).filter((r) => r.mean != null);
+          const mean = rows.length ? rows.reduce((a, r) => a + r.mean, 0) / rows.length : NaN;
+          const vmin = rows.length ? Math.min(...rows.map((r) => (r.min != null ? r.min : r.mean))) : NaN;
+          return { mean, vmin };
+        });
+        let d = NaN;
+        if (per.type === "nuit") {
+          const v = deg.filter((p) => p.t >= per.start && p.t <= per.end && !isNaN(p.v)).map((p) => p.v);
+          d = v.length ? Math.max(...v) : NaN;
+        }
+        return { ...per, kwh: rowsE.length ? kwh : NaN, h, kw: rowsE.length && h > 0 ? kwh / h : NaN, temps: t, deg: d };
+      };
+      this._bilan = {
+        nuit: { prev: calc(nuit.prev), cur: calc(nuit.cur) },
+        jour: { prev: calc(jour.prev), cur: calc(jour.cur) },
+      };
+    } catch (e) {
+      this._bilan = { error: String(e && e.message ? e.message : e) };
+    }
+    this._bilanBusy = false;
+    if (this._tab === "bilan") this._renderBilan();
+  }
+
+  _renderBilan() {
+    const box = this.shadowRoot.getElementById("bilan");
+    if (!box || !this._bilan) return;
+    if (this._bilan.error) {
+      box.innerHTML = `<div class="row missing">Bilan indisponible : ${this._bilan.error}</div>`;
+      return;
+    }
+    const hm = (t) => new Date(t).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    const day = (t) => new Date(t).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" });
+    const dur = (h) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`; };
+    const block = (title, icon, b) => {
+      const cols = [["Précédente", b.prev], ["En cours", b.cur]];
+      const cell = (p, f) => `<td>${p ? f(p) : "–"}</td>`;
+      const row = (label, f, cls = "") => `<tr class="${cls}"><th>${label}</th>${cols.map(([, p]) => cell(p, f)).join("")}</tr>`;
+      const temps = this._bilanTemps();
+      return `
+        <div class="bilan">
+          <div class="bilan-h"><ha-icon icon="${icon}"></ha-icon>${title}</div>
+          <table>
+            <tr><th></th>${cols.map(([l]) => `<td class="colh">${l}</td>`).join("")}</tr>
+            ${row("Période", (p) => `${day(p.start)} ${hm(p.start)}<br>→ ${p === b.cur ? "maintenant" : hm(p.end)}`, "small")}
+            ${row("Durée", (p) => dur(p.h))}
+            ${row("Consommation", (p) => `<b>${this._fmt(p.kwh, 2)} kWh</b>`, "hl")}
+            ${row("Puissance moyenne", (p) => `${isNaN(p.kw) ? "–" : Math.round(p.kw * 1000) + " W"}`)}
+            ${title === "Nuit" ? row("Dégivrages", (p) => (isNaN(p.deg) ? "–" : `${p.deg}`)) : ""}
+            ${temps.map((x, i) => row(`${x.name || x.entity}${x.min ? " <span class=\"muted\">(min)</span>" : ""}`,
+                (p) => { const v = p.temps[i]; return isNaN(v.mean) ? "–" : `${this._fmt(v.mean)}°${x.min ? ` <span class="muted">(${this._fmt(v.vmin)}°)</span>` : ""}`; },
+                i === 0 ? "sep" : "")).join("")}
+          </table>
+        </div>`;
+    };
+    box.innerHTML = block("Nuit", "mdi:weather-night", this._bilan.nuit) + block("Jour", "mdi:white-balance-sunny", this._bilan.jour);
   }
 
   _renderHistory() {
@@ -427,6 +564,10 @@ class HeatingRegulationCard extends HTMLElement {
           ${this._timeRow("heure_weekend", "Marche sam-dim")}
           ${this._slider("seuil_ext_poele", "Marche le matin si extérieur sous")}
           ${this._slider("seuil_reprise", "Maintien PAC si reprise ≥")}`;
+      case "bilan":
+        return `<div id="bilan"><div class="muted small">Calcul du bilan…</div></div>
+          <div class="hint">Nuit = comptage des dégivrages actif (début réglé le soir → marche du poêle
+            le matin), jour = le reste. Moyennes sur les relevés de 5 min.</div>`;
       case "loi":
         return `
           <div id="ldo"></div>
@@ -510,6 +651,7 @@ class HeatingRegulationCard extends HTMLElement {
     this._built = true;
     this._update();
     if (this._tab === "nuit") this._renderHistory();
+    if (this._tab === "bilan") { this._bilan ? this._renderBilan() : null; this._maybeFetchBilan(true); }
   }
 
   _tile(key, icon, label) {
@@ -721,6 +863,16 @@ class HeatingRegulationCard extends HTMLElement {
       .hint { font-size:.85em; color: var(--muted); padding: 2px 4px; line-height:1.4; }
       .hint b { color: var(--txt); }
       .sub { font-size:.8em; color: var(--muted); margin-top:4px; }
+      .bilan { background: var(--glass); border:1px solid var(--brd); border-radius:14px; padding:10px 12px; margin-bottom:10px; }
+      .bilan-h { display:flex; align-items:center; gap:6px; font-weight:600; margin-bottom:4px; }
+      .bilan-h ha-icon { --mdc-icon-size:18px; color: var(--acc); }
+      .bilan table { width:100%; border-collapse:collapse; font-size:.88em; }
+      .bilan th { text-align:left; font-weight:400; color: var(--muted); padding:4px 6px 4px 0; }
+      .bilan td { text-align:right; padding:4px 0 4px 6px; white-space:nowrap; }
+      .bilan td.colh { font-weight:600; color: var(--txt); font-size:.92em; }
+      .bilan tr.small td { font-size:.85em; color: var(--muted); }
+      .bilan tr.hl td b { color: var(--acc); }
+      .bilan tr.sep th, .bilan tr.sep td { border-top:1px solid var(--brd); padding-top:7px; }
       #hist, #ldo { background: var(--glass); border:1px solid var(--brd); border-radius:14px; padding:8px; }
       svg { width:100%; height:auto; display:block; overflow:visible; }
       .grid { stroke: var(--muted); stroke-opacity:.18; stroke-width:1; }
