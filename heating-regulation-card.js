@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.5.0";
+const HRC_VERSION = "1.6.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -49,8 +49,12 @@ const HRC_DEFAULT_ENTITIES = {
   degivrages: "counter.gainable_degivrages_nuit",
   nuit_reduite: "input_boolean.gainable_nuit_reduite",
   hiver: "input_boolean.ete_hiver",
-  compensation: "sensor.gainable_compensation_poele",
   consigne_calculee: "sensor.gainable_consigne_poele_calculee",
+  puissance_moy: "sensor.gainable_puissance_moyenne_10_min",
+  degivrage_recent: "binary_sensor.gainable_degivrage_recent",
+  ecart_caisson: "input_number.gainable_ecart_caisson",
+  puissance_basse: "input_number.gainable_puissance_basse",
+  puissance_haute: "input_number.gainable_puissance_haute",
   consigne_jour: "input_number.gainable_consigne_jour",
   consigne_nuit: "input_number.gainable_consigne_nuit",
   consigne_max: "input_number.gainable_consigne_max_poele",
@@ -58,10 +62,6 @@ const HRC_DEFAULT_ENTITIES = {
   seuil_degivrages: "input_number.gainable_seuil_degivrages",
   seuil_soufflage: "input_number.gainable_seuil_soufflage",
   seuil_ext_poele: "input_number.poele_seuil_ext_marche",
-  seuil_reprise: "input_number.gainable_seuil_reprise_poele",
-  ldo_ext_froid: "input_number.gainable_ldo_ext_froid",
-  ldo_comp_froid: "input_number.gainable_ldo_comp_froid",
-  ldo_ext_doux: "input_number.gainable_ldo_ext_doux",
   heure_arret: "input_datetime.poele_heure_arret",
   heure_semaine: "input_datetime.poele_heure_matin_semaine",
   heure_weekend: "input_datetime.poele_heure_matin_weekend",
@@ -87,7 +87,7 @@ const HRC_TABS = [
   { id: "consignes", label: "Consignes", icon: "mdi:thermostat" },
   { id: "nuit", label: "Nuit", icon: "mdi:weather-night" },
   { id: "poele", label: "Poêle", icon: "mdi:fireplace" },
-  { id: "loi", label: "Loi d'eau", icon: "mdi:chart-line" },
+  { id: "pac", label: "Maintien PAC", icon: "mdi:flash-auto" },
   { id: "bilan", label: "Bilan", icon: "mdi:chart-box-outline" },
   { id: "repart", label: "Répartition", icon: "mdi:chart-histogram" },
 ];
@@ -195,6 +195,7 @@ class HeatingRegulationCard extends HTMLElement {
       history_hours: 12,
       ...config,
     };
+    if (this._config.default_tab === "loi") this._config.default_tab = "pac"; // ancien onglet Loi d'eau
     this._ent = { ...HRC_DEFAULT_ENTITIES, ...(config.entities || {}) };
     if (!this._tab) this._tab = this._config.default_tab;
     this._built = false;
@@ -245,16 +246,6 @@ class HeatingRegulationCard extends HTMLElement {
     const dm = this._hass && this._hass.themes && this._hass.themes.darkMode;
     if (typeof dm === "boolean") return dm;
     return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  }
-
-  _computeComp(ext) {
-    const e1 = this._num("ldo_ext_froid", 4);
-    const c1 = this._num("ldo_comp_froid", 1);
-    const e2 = this._num("ldo_ext_doux", 12);
-    if (e2 <= e1) return 0;
-    if (ext <= e1) return c1;
-    if (ext >= e2) return 0;
-    return (c1 * (e2 - ext)) / (e2 - e1);
   }
 
   _mode() {
@@ -619,8 +610,7 @@ class HeatingRegulationCard extends HTMLElement {
           ${this._timeRow("heure_arret", "Arrêt le soir")}
           ${this._timeRow("heure_semaine", "Marche lun-ven")}
           ${this._timeRow("heure_weekend", "Marche sam-dim")}
-          ${this._slider("seuil_ext_poele", "Marche le matin si extérieur sous")}
-          ${this._slider("seuil_reprise", "Maintien PAC si reprise ≥")}`;
+          ${this._slider("seuil_ext_poele", "Marche le matin si extérieur sous")}`;
       case "bilan":
         return `<div id="bilan"><div class="muted small">Calcul du bilan…</div></div>
           <div class="hint">Nuit = comptage des dégivrages actif (début réglé le soir → marche du poêle
@@ -632,54 +622,62 @@ class HeatingRegulationCard extends HTMLElement {
           </div>
           <div id="repart"><div class="muted small">Calcul…</div></div>
           <div class="hint">Temps passé dans chaque plage de valeur, d'après les relevés de 5 min.</div>`;
-      case "loi":
+      case "pac":
         return `
-          <div id="ldo"></div>
-          ${this._slider("ldo_ext_froid", "Extérieur froid")}
-          ${this._slider("ldo_comp_froid", "Compensation à ext. froid", "°C", 1)}
-          ${this._slider("ldo_ext_doux", "Extérieur doux (compensation 0)")}
-          <div class="hint">Avec le poêle en chauffe : consigne gainable =
-            température gainable + compensation arrondie au 0,5 supérieur,
-            entre consigne jour +0,5 et max.
-            Maintenant : <b data-live="comp"></b> → <b data-live="consigne_calc"></b></div>`;
+          <div id="pac"></div>
+          ${this._slider("puissance_basse", "Monter la consigne sous", "W", 0)}
+          ${this._slider("puissance_haute", "Baisser la consigne au-dessus de", "W", 0)}
+          ${this._slider("ecart_caisson", "Écart caisson / consigne au départ", "°C", 1)}
+          <div class="hint">Avec le poêle en chauffe : au départ, consigne = caisson − écart
+            (arrondie au 0,5 supérieur) → <b data-live="consigne_calc"></b>.
+            Puis toutes les 10 min, selon la puissance moyenne du gainable :
+            +0,5 °C sous le seuil bas, −0,5 °C au-dessus du seuil haut,
+            entre consigne jour +0,5 et max. Pause de 15 min après un dégivrage.<br>
+            Maintenant : <b data-live="pac_etat"></b></div>`;
     }
     return "";
   }
 
-  _renderLdo() {
-    const box = this.shadowRoot.getElementById("ldo");
+  _renderPac() {
+    const box = this.shadowRoot.getElementById("pac");
     if (!box) return;
-    const e1 = this._num("ldo_ext_froid", 4);
-    const c1 = this._num("ldo_comp_froid", 1);
-    const e2 = this._num("ldo_ext_doux", 12);
-    const ext = this._num("ext", NaN);
-    const W = 320, H = 120, L = 28, R = 8, T = 10, B = 22;
-    const xmin = -10, xmax = 20, ymax = Math.max(1, Math.ceil(c1 + 0.5));
-    const X = (v) => L + ((Math.min(Math.max(v, xmin), xmax) - xmin) / (xmax - xmin)) * (W - L - R);
-    const Y = (v) => T + (1 - v / ymax) * (H - T - B);
-    const pts = [[xmin, c1], [e1, c1], [e2, 0], [xmax, 0]].map(([a, b]) => `${X(a).toFixed(1)},${Y(b).toFixed(1)}`).join(" ");
-    const area = `${X(xmin)},${Y(0)} ${pts} ${X(xmax)},${Y(0)}`;
-    const xt = [-10, -5, 0, 5, 10, 15, 20];
-    const yt = Array.from({ length: ymax * 2 + 1 }, (_, i) => i / 2).filter((v) => Number.isInteger(v) || ymax <= 2);
-    const cur = isNaN(ext) ? "" : (() => {
-      const c = this._computeComp(ext);
-      const cr = Math.ceil(Math.round(c * 2000) / 1000) / 2; // arrondi au 0,5 supérieur, comme le package
-      return `<line x1="${X(ext)}" x2="${X(ext)}" y1="${T}" y2="${Y(0)}" class="cur-l"/>
-              <circle cx="${X(ext)}" cy="${Y(c)}" r="5" class="cur"/>
-              <text x="${X(ext)}" y="${Y(c) - 9}" class="cur-t">${this._fmt(ext)}° → +${this._fmt(c, 2)} ≈ +${this._fmt(cr, 1)}</text>`;
-    })();
+    const lo = this._num("puissance_basse", 100);
+    const hi = this._num("puissance_haute", 220);
+    const moy = this._num("puissance_moy", NaN);
+    const inst = this._num("puissance", NaN);
+    const vmax = Math.max(400, Math.ceil((Math.max(hi * 1.6, isNaN(inst) ? 0 : inst, isNaN(moy) ? 0 : moy) + 1) / 100) * 100);
+    const W = 320, H = 92, L = 10, R = 10, Y0 = 40, BH = 16;
+    const X = (v) => L + (Math.min(Math.max(v, 0), vmax) / vmax) * (W - L - R);
+    const step = vmax > 800 ? 200 : 100;
+    const ticks = Array.from({ length: Math.floor(vmax / step) + 1 }, (_, i) => i * step);
+    const mark = (v, cls, lbl, up) => isNaN(v) ? "" : `
+      <line x1="${X(v)}" x2="${X(v)}" y1="${Y0 - 6}" y2="${Y0 + BH + 6}" class="${cls}-l"/>
+      <text x="${Math.min(Math.max(X(v), 52), W - 52)}" y="${up ? Y0 - 11 : Y0 + BH + 18}" class="${cls}-t">${lbl}</text>`;
     box.innerHTML = `
       <svg viewBox="0 0 ${W} ${H}" class="ldo">
-        ${xt.map((v) => `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${Y(0)}" class="grid"/>
-          <text x="${X(v)}" y="${H - 6}" class="axis">${v}°</text>`).join("")}
-        ${yt.map((v) => `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="grid"/>
-          <text x="${L - 5}" y="${Y(v) + 3}" class="axis end">+${v}</text>`).join("")}
-        <polygon points="${area}" class="ldo-area"/>
-        <polyline points="${pts}" class="ldo-line"/>
-        <circle cx="${X(e1)}" cy="${Y(c1)}" r="3.5" class="knot"/>
-        <circle cx="${X(e2)}" cy="${Y(0)}" r="3.5" class="knot"/>
-        ${cur}
+        <rect x="${L}" y="${Y0}" width="${W - L - R}" height="${BH}" rx="8" class="pw-bg"/>
+        <rect x="${X(lo)}" y="${Y0}" width="${Math.max(0, X(hi) - X(lo))}" height="${BH}" class="pw-band"/>
+        ${ticks.map((v) => `<text x="${X(v)}" y="${H - 4}" class="axis">${v}</text>`).join("")}
+        ${mark(inst, "pw-inst", `${Math.round(inst)} W`, false)}
+        ${mark(moy, "cur", `moy. 10 min ${Math.round(moy)} W`, true)}
       </svg>`;
+  }
+
+  _pacEtat() {
+    const status = this._st("poele_status")?.state;
+    const moy = this._num("puissance_moy", NaN);
+    const g = this._st("gainable");
+    const c = g ? parseFloat(g.attributes.temperature) : NaN;
+    const base = `${isNaN(moy) ? "–" : Math.round(moy) + " W"} de moyenne, consigne ${this._fmt(c)} °C`;
+    if (status !== "TRAVAIL") return `${base} · inactif (poêle pas en chauffe)`;
+    if (this._on("nuit_reduite")) return `${base} · inactif (nuit réduite)`;
+    if (this._on("degivrage_recent")) return `${base} · pause après dégivrage`;
+    const jour = this._num("consigne_jour", 18), max = this._num("consigne_max", 22.5);
+    if (moy < this._num("puissance_basse", 100))
+      return c >= max ? `${base} · au maximum` : `${base} · +0,5 °C au prochain passage`;
+    if (moy > this._num("puissance_haute", 220))
+      return c <= jour + 0.5 ? `${base} · au minimum` : `${base} · −0,5 °C au prochain passage`;
+    return `${base} · dans la plage`;
   }
 
   _render() {
@@ -743,7 +741,7 @@ class HeatingRegulationCard extends HTMLElement {
       const out = r.querySelector(`[data-val="${key}"]`);
       const show = () => {
         out.textContent = `${this._fmt(parseFloat(sl.value), Number(sl.dataset.digits))} ${sl.dataset.unit}`;
-        if (this._tab === "loi") this._previewLdo(key, parseFloat(sl.value));
+        if (this._tab === "pac") this._previewPac(key, parseFloat(sl.value));
       };
       sl.addEventListener("pointerdown", () => this._dragging.add(key));
       sl.addEventListener("input", show);
@@ -772,14 +770,14 @@ class HeatingRegulationCard extends HTMLElement {
     );
   }
 
-  _previewLdo(key, value) {
-    // aperçu de la courbe pendant le glissement
+  _previewPac(key, value) {
+    // aperçu de la plage pendant le glissement
     const saved = this._hass.states[this._ent[key]];
     if (!saved) return;
     const fake = { ...this._hass.states, [this._ent[key]]: { ...saved, state: String(value) } };
     const real = this._hass;
     this._hass = { ...real, states: fake };
-    this._renderLdo();
+    this._renderPac();
     this._hass = real;
   }
 
@@ -845,15 +843,15 @@ class HeatingRegulationCard extends HTMLElement {
     live("seuil_degivrages", `${this._num("seuil_degivrages", 3)}`);
     live("soufflage", `${this._fmt(this._num("soufflage"))} °C`);
     live("seuil_soufflage", `${this._fmt(this._num("seuil_soufflage"), 0)} °C`);
-    live("comp", `+${this._fmt(this._num("compensation", 0), 1)} °C`);
     live("consigne_calc", `${this._fmt(this._num("consigne_calculee"))} °C`);
+    live("pac_etat", this._pacEtat());
 
     const condExt = this._num("ext") < this._num("seuil_ext");
     const condDeg = this._num("degivrages", 0) >= this._num("seuil_degivrages", 3) && this._num("soufflage") > this._num("seuil_soufflage");
     r.querySelector('[data-cond="ext"]')?.classList.toggle("ok", condExt);
     r.querySelector('[data-cond="deg"]')?.classList.toggle("ok", condDeg);
 
-    if (this._tab === "loi" && !this._dragging.size) this._renderLdo();
+    if (this._tab === "pac" && !this._dragging.size) this._renderPac();
   }
 
   _css() {
@@ -879,7 +877,7 @@ class HeatingRegulationCard extends HTMLElement {
         background: var(--bg); border:1px solid var(--card-brd); border-radius:24px; box-shadow: var(--shadow);
         color: var(--txt); padding:16px; overflow:hidden; container-type:inline-size; font-family: var(--primary-font-family, system-ui);
       }
-      .tile, .tabs, .slider-row, .time-row, .toggle-row, .rule, #hist, #ldo, .chip {
+      .tile, .tabs, .slider-row, .time-row, .toggle-row, .rule, #hist, #ldo, #pac, .chip {
         -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%);
       }
       select { background: var(--glass2); color: var(--txt); border:1px solid var(--brd); border-radius:10px;
@@ -956,7 +954,7 @@ class HeatingRegulationCard extends HTMLElement {
       .bilan tr.small td { font-size:.85em; color: var(--muted); }
       .bilan tr.hl td b { color: var(--acc); }
       .bilan tr.sep th, .bilan tr.sep td { border-top:1px solid var(--brd); padding-top:7px; }
-      #hist, #ldo { background: var(--glass); border:1px solid var(--brd); border-radius:14px; padding:8px; }
+      #hist, #ldo, #pac { background: var(--glass); border:1px solid var(--brd); border-radius:14px; padding:8px; }
       svg { width:100%; height:auto; display:block; overflow:visible; }
       .grid { stroke: var(--muted); stroke-opacity:.18; stroke-width:1; }
       .axis { fill: var(--muted); font-size:9px; text-anchor:middle; }
@@ -973,6 +971,10 @@ class HeatingRegulationCard extends HTMLElement {
       .cur { fill:#ff7a2f; stroke:#fff; stroke-width:2; }
       .cur-l { stroke:#ff7a2f; stroke-dasharray:3 3; }
       .cur-t { fill: var(--txt); font-size:10px; font-weight:700; text-anchor:middle; }
+      .pw-bg { fill: var(--glass2); }
+      .pw-band { fill: var(--acc-soft); stroke: var(--acc); stroke-width:1; }
+      .pw-inst-l { stroke: var(--muted); stroke-width:2; }
+      .pw-inst-t { fill: var(--muted); font-size:9px; text-anchor:middle; }
       .muted { color: var(--muted); } .small { font-size:.8em; text-align:center; padding:12px; }
       .missing { font-size:.8em; color:#e05050; padding:6px; }
       .foot { text-align:right; font-size:.65em; margin-top:8px; opacity:.6; }
@@ -986,7 +988,7 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "heating-regulation-card",
   name: "Régulation chauffage (gainable + poêle)",
-  description: "Pilotage des consignes, de la nuit réduite, du poêle et de la loi d'eau du gainable.",
+  description: "Pilotage des consignes, de la nuit réduite, du poêle et du maintien de la PAC du gainable.",
   preview: true,
   documentationURL: "https://github.com/Johan854/heating-regulation-card",
 });
