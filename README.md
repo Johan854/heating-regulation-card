@@ -2,7 +2,7 @@
 
 Carte Lovelace pour piloter la régulation **gainable + poêle à granulés** du package
 `chauffage_gainable_poele.yaml` : consignes, bascule en nuit réduite, horaires du poêle
-et pseudo loi d'eau du gainable.
+et maintien de la PAC du gainable pendant le poêle.
 
 Style verre, thème clair/sombre automatique, même bloc de nuance que les autres cartes Johan854 (nuance du thème, nuances prédéfinies ou personnalisée, intensité), éditeur visuel, en français.
 
@@ -15,9 +15,10 @@ Style verre, thème clair/sombre automatique, même bloc de nuance que les autre
 - **Nuit** : heures de début du comptage des dégivrages (lendemain travaillé / repos-vacances),
   interrupteur « comptage actif », seuils de bascule (extérieur, dégivrages, soufflage), conditions en direct
   (vert = remplie), ventilation en nuit réduite et courbe puissance / soufflage avec les dégivrages repérés.
-- **Poêle** : mode hiver, heures d'arrêt et de marche, seuil extérieur, seuil de maintien PAC.
-- **Loi d'eau** : courbe de compensation selon l'extérieur, point de fonctionnement actuel,
-  aperçu en direct pendant le réglage.
+- **Poêle** : mode hiver, heures d'arrêt et de marche, seuil extérieur.
+- **Maintien PAC** : régulation du gainable sur sa puissance quand le poêle chauffe (package v1.9) :
+  barre de puissance avec la plage visée et la moyenne sur 10 min, seuils bas / haut,
+  écart caisson / consigne au départ, et action prévue au prochain passage.
 - **Bilan** : nuit précédente / en cours et journée précédente / en cours : durée, consommation
   du gainable (kWh), puissance moyenne, dégivrages, températures moyennes (extérieur avec son minimum).
   Nuit = interrupteur « comptage actif » du package à `on`, jour = le reste.
@@ -38,7 +39,7 @@ theme: auto         # auto | light | dark
 nuance: theme       # theme | braise | ocean | lagon | foret | lavande | framboise | ambre | ardoise | perso
 # nuance_perso: [138, 99, 216]   # si nuance: perso
 intensite: 1        # 0 = neutre, 1 = normal, 2 = très coloré
-default_tab: nuit   # consignes | nuit | poele | loi | bilan | repart
+default_tab: nuit   # consignes | nuit | poele | pac | bilan | repart
 show_history: true
 history_hours: 12
 # entities:         # facultatif, pour remplacer les entités par défaut
