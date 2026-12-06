@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.6.0";
+const HRC_VERSION = "1.7.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -627,12 +627,10 @@ class HeatingRegulationCard extends HTMLElement {
           <div id="pac"></div>
           ${this._slider("puissance_basse", "Monter la consigne sous", "W", 0)}
           ${this._slider("puissance_haute", "Baisser la consigne au-dessus de", "W", 0)}
-          ${this._slider("ecart_caisson", "Écart caisson / consigne au départ", "°C", 1)}
-          <div class="hint">Avec le poêle en chauffe : au départ, consigne = caisson − écart
-            (arrondie au 0,5 supérieur) → <b data-live="consigne_calc"></b>.
-            Puis toutes les 10 min, selon la puissance moyenne du gainable :
-            +0,5 °C sous le seuil bas, −0,5 °C au-dessus du seuil haut,
-            entre consigne jour +0,5 et max. Pause de 15 min après un dégivrage.<br>
+          <div class="hint">Avec le poêle en chauffe depuis 5 min : la consigne ne bouge pas au départ.
+            Puis toutes les 3 min, selon la puissance moyenne du gainable sur 3 min :
+            +0,5 °C sous le seuil bas, −0,5 °C au-dessus du seuil haut, rien entre les deux,
+            entre la consigne jour et la consigne max. Pause de 15 min après un dégivrage.<br>
             Maintenant : <b data-live="pac_etat"></b></div>`;
     }
     return "";
@@ -659,7 +657,7 @@ class HeatingRegulationCard extends HTMLElement {
         <rect x="${X(lo)}" y="${Y0}" width="${Math.max(0, X(hi) - X(lo))}" height="${BH}" class="pw-band"/>
         ${ticks.map((v) => `<text x="${X(v)}" y="${H - 4}" class="axis">${v}</text>`).join("")}
         ${mark(inst, "pw-inst", `${Math.round(inst)} W`, false)}
-        ${mark(moy, "cur", `moy. 10 min ${Math.round(moy)} W`, true)}
+        ${mark(moy, "cur", `moy. 3 min ${Math.round(moy)} W`, true)}
       </svg>`;
   }
 
@@ -674,9 +672,9 @@ class HeatingRegulationCard extends HTMLElement {
     if (this._on("degivrage_recent")) return `${base} · pause après dégivrage`;
     const jour = this._num("consigne_jour", 18), max = this._num("consigne_max", 22.5);
     if (moy < this._num("puissance_basse", 100))
-      return c >= max ? `${base} · au maximum` : `${base} · +0,5 °C au prochain passage`;
+      return c >= max ? `${base} · au maximum` : `${base} · +0,5 °C dans 3 min max`;
     if (moy > this._num("puissance_haute", 220))
-      return c <= jour + 0.5 ? `${base} · au minimum` : `${base} · −0,5 °C au prochain passage`;
+      return c <= jour ? `${base} · au minimum` : `${base} · −0,5 °C dans 3 min max`;
     return `${base} · dans la plage`;
   }
 

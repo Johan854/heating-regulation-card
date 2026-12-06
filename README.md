@@ -16,9 +16,10 @@ Style verre, thème clair/sombre automatique, même bloc de nuance que les autre
   interrupteur « comptage actif », seuils de bascule (extérieur, dégivrages, soufflage), conditions en direct
   (vert = remplie), ventilation en nuit réduite et courbe puissance / soufflage avec les dégivrages repérés.
 - **Poêle** : mode hiver, heures d'arrêt et de marche, seuil extérieur.
-- **Maintien PAC** : régulation du gainable sur sa puissance quand le poêle chauffe (package v1.9) :
-  barre de puissance avec la plage visée et la moyenne sur 10 min, seuils bas / haut,
-  écart caisson / consigne au départ, et action prévue au prochain passage.
+- **Maintien PAC** : régulation du gainable sur sa puissance quand le poêle chauffe (package v1.10) :
+  barre de puissance avec la plage visée et la moyenne sur 3 min, seuils bas / haut,
+  et action prévue au prochain passage. La consigne ne bouge pas au départ, puis
+  ±0,5 °C toutes les 3 min selon la puissance.
 - **Bilan** : nuit précédente / en cours et journée précédente / en cours : durée, consommation
   du gainable (kWh), puissance moyenne, dégivrages, températures moyennes (extérieur avec son minimum).
   Nuit = interrupteur « comptage actif » du package à `on`, jour = le reste.
