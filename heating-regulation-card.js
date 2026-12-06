@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.7.0";
+const HRC_VERSION = "1.8.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -630,7 +630,8 @@ class HeatingRegulationCard extends HTMLElement {
           <div class="hint">Avec le poêle en chauffe depuis 5 min : la consigne ne bouge pas au départ.
             Puis toutes les 3 min, selon la puissance moyenne du gainable sur 3 min :
             +0,5 °C sous le seuil bas, −0,5 °C au-dessus du seuil haut, rien entre les deux,
-            entre la consigne jour et la consigne max. Pause de 15 min après un dégivrage.<br>
+            entre la consigne jour et la consigne max. Rien ne bouge si la puissance instantanée
+            est déjà dans la plage. Pause de 15 min après un dégivrage.<br>
             Maintenant : <b data-live="pac_etat"></b></div>`;
     }
     return "";
@@ -671,10 +672,14 @@ class HeatingRegulationCard extends HTMLElement {
     if (this._on("nuit_reduite")) return `${base} · inactif (nuit réduite)`;
     if (this._on("degivrage_recent")) return `${base} · pause après dégivrage`;
     const jour = this._num("consigne_jour", 18), max = this._num("consigne_max", 22.5);
-    if (moy < this._num("puissance_basse", 100))
-      return c >= max ? `${base} · au maximum` : `${base} · +0,5 °C dans 3 min max`;
-    if (moy > this._num("puissance_haute", 220))
-      return c <= jour ? `${base} · au minimum` : `${base} · −0,5 °C dans 3 min max`;
+    const inst = this._num("puissance", NaN);
+    const lo = this._num("puissance_basse", 100), hi = this._num("puissance_haute", 220);
+    if (moy < lo)
+      return inst >= lo ? `${base} · moyenne basse mais instantanée OK (${Math.round(inst)} W), on attend`
+        : c >= max ? `${base} · au maximum` : `${base} · +0,5 °C dans 3 min max`;
+    if (moy > hi)
+      return inst <= hi ? `${base} · moyenne haute mais instantanée OK (${Math.round(inst)} W), on attend`
+        : c <= jour ? `${base} · au minimum` : `${base} · −0,5 °C dans 3 min max`;
     return `${base} · dans la plage`;
   }
 
