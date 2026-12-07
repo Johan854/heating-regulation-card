@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.8.0";
+const HRC_VERSION = "1.9.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -319,7 +319,7 @@ class HeatingRegulationCard extends HTMLElement {
     this._bilanTs = now;
     this._bilanBusy = true;
     try {
-      const start = now - 72 * 3600 * 1000;
+      const start = now - 96 * 3600 * 1000; // 4 jours : de quoi avoir 2 nuits et 2 jours complets
       // 1. périodes : historique de l'interrupteur "comptage actif"
       const hist = await this._hass.callWS({
         type: "history/history_during_period",
@@ -339,13 +339,15 @@ class HeatingRegulationCard extends HTMLElement {
         if (last) last.end = p.t;
         periods.push({ type, start: p.t, end: now });
       }
-      if (periods.length) periods[0].partial = true; // début coupé par la fenêtre de 72 h
+      if (periods.length) periods[0].partial = true; // début coupé par la fenêtre de 96 h
       const pick = (type) => {
         const l = periods.filter((x) => x.type === type);
         const cur = periods.length && periods[periods.length - 1].type === type ? l.pop() : null;
         let prev = l.pop() || null;
         if (prev && prev.partial) prev = null;
-        return { cur, prev };
+        let prev2 = prev ? l.pop() || null : null;
+        if (prev2 && prev2.partial) prev2 = null;
+        return { cur, prev, prev2 };
       };
       const nuit = pick("nuit"), jour = pick("jour");
       // 2. statistiques 5 min : énergie (variation) et températures (moyenne / min)
@@ -382,8 +384,8 @@ class HeatingRegulationCard extends HTMLElement {
         return { ...per, kwh: rowsE.length ? kwh : NaN, h, kw: rowsE.length && h > 0 ? kwh / h : NaN, temps: t, deg: d };
       };
       this._bilan = {
-        nuit: { prev: calc(nuit.prev), cur: calc(nuit.cur) },
-        jour: { prev: calc(jour.prev), cur: calc(jour.cur) },
+        nuit: { prev: calc(nuit.prev), prev2: calc(nuit.prev2), cur: calc(nuit.cur) },
+        jour: { prev: calc(jour.prev), prev2: calc(jour.prev2), cur: calc(jour.cur) },
         raw: { stats, ts, per: { nuit_prev: nuit.prev, nuit_cur: nuit.cur, jour_prev: jour.prev, jour_cur: jour.cur } },
       };
     } catch (e) {
@@ -405,7 +407,8 @@ class HeatingRegulationCard extends HTMLElement {
     const day = (t) => new Date(t).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" });
     const dur = (h) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`; };
     const block = (title, icon, b) => {
-      const cols = [["Précédente", b.prev], ["En cours", b.cur]];
+      // Les deux dernières périodes TERMINÉES, pour pouvoir les comparer
+      const cols = [["Avant-dernière", b.prev2], ["Dernière", b.prev]];
       const cell = (p, f) => `<td>${p ? f(p) : "–"}</td>`;
       const row = (label, f, cls = "") => `<tr class="${cls}"><th>${label}</th>${cols.map(([, p]) => cell(p, f)).join("")}</tr>`;
       const temps = this._bilanTemps();
@@ -414,9 +417,14 @@ class HeatingRegulationCard extends HTMLElement {
           <div class="bilan-h"><ha-icon icon="${icon}"></ha-icon>${title}</div>
           <table>
             <tr><th></th>${cols.map(([l]) => `<td class="colh">${l}</td>`).join("")}</tr>
-            ${row("Période", (p) => `${day(p.start)} ${hm(p.start)}<br>→ ${p === b.cur ? "maintenant" : hm(p.end)}`, "small")}
+            ${row("Période", (p) => `${day(p.start)} ${hm(p.start)}<br>→ ${p === b.cur ? "maintenant" : `${day(p.end) !== day(p.start) ? day(p.end) + " " : ""}${hm(p.end)}`}`, "small")}
             ${row("Durée", (p) => dur(p.h))}
-            ${row("Consommation", (p) => `<b>${this._fmt(p.kwh, 2)} kWh</b>`, "hl")}
+            ${row("Consommation", (p) => {
+              const ref = p === b.prev && b.prev2 && !isNaN(b.prev2.kwh) && !isNaN(p.kwh) ? p.kwh - b.prev2.kwh : NaN;
+              const d = isNaN(ref) || Math.abs(ref) < 0.05 ? "" :
+                ` <span class="${ref < 0 ? "dn" : "up"}">${ref < 0 ? "▼" : "▲"} ${this._fmt(Math.abs(ref), 1)}</span>`;
+              return `<b>${this._fmt(p.kwh, 2)} kWh</b>${d}`;
+            }, "hl")}
             ${row("Puissance moyenne", (p) => `${isNaN(p.kw) ? "–" : Math.round(p.kw * 1000) + " W"}`)}
             ${title === "Nuit" ? row("Dégivrages", (p) => (isNaN(p.deg) ? "–" : `${p.deg}`)) : ""}
             ${temps.map((x, i) => row(`${x.name || x.entity}${x.min ? " <span class=\"muted\">(min)</span>" : x.max ? " <span class=\"muted\">(max)</span>" : ""}`,
@@ -978,6 +986,7 @@ class HeatingRegulationCard extends HTMLElement {
       .pw-band { fill: var(--acc-soft); stroke: var(--acc); stroke-width:1; }
       .pw-inst-l { stroke: var(--muted); stroke-width:2; }
       .pw-inst-t { fill: var(--muted); font-size:9px; text-anchor:middle; }
+      .dn { color:#2e9d4a; font-size:.85em; font-weight:700; } .up { color:#e0524f; font-size:.85em; font-weight:700; }
       .muted { color: var(--muted); } .small { font-size:.8em; text-align:center; padding:12px; }
       .missing { font-size:.8em; color:#e05050; padding:6px; }
       .foot { text-align:right; font-size:.65em; margin-top:8px; opacity:.6; }

@@ -21,7 +21,7 @@ Style verre, thème clair/sombre automatique, même bloc de nuance que les autre
   et action prévue au prochain passage. La consigne ne bouge pas au départ, puis
   ±0,5 °C toutes les 3 min selon la puissance (package v1.11 : seulement si la
   puissance instantanée confirme la moyenne).
-- **Bilan** : nuit précédente / en cours et journée précédente / en cours : durée, consommation
+- **Bilan** (v1.9 : les deux dernières nuits / journées terminées côte à côte, avec l'écart de consommation) : nuit précédente / en cours et journée précédente / en cours : durée, consommation
   du gainable (kWh), puissance moyenne, dégivrages, températures moyennes (extérieur avec son minimum).
   Nuit = interrupteur « comptage actif » du package à `on`, jour = le reste.
 - **Répartition** : histogrammes du temps passé dans chaque plage de température et de puissance,
