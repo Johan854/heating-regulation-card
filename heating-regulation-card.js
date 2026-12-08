@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.9.0";
+const HRC_VERSION = "1.10.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -71,6 +71,9 @@ const HRC_DEFAULT_ENTITIES = {
   ventil_jour: "input_select.gainable_ventilation_jour",
   ventil_nuit: "input_select.gainable_ventilation_nuit",
   energie: "sensor.clim",
+  absence: "input_boolean.chauffage_absence",
+  seuil_relance: "input_number.poele_seuil_temp_relance",
+  maison: "sensor.maison_air_temperature",
 };
 
 /* Températures affichées dans l'onglet Bilan (remplaçables par bilan_temperatures) */
@@ -143,6 +146,7 @@ class HeatingRegulationCard extends HTMLElement {
           },
         },
         { name: "show_history", selector: { boolean: {} } },
+        { name: "embedded", selector: { boolean: {} } },
         {
           name: "history_hours",
           selector: { number: { min: 3, max: 24, step: 1, mode: "slider" } },
@@ -171,6 +175,7 @@ class HeatingRegulationCard extends HTMLElement {
           theme: "Thème",
           default_tab: "Onglet par défaut",
           show_history: "Afficher la courbe de la nuit",
+          embedded: "Sans cadre (intégrée dans une autre carte)",
           history_hours: "Durée de la courbe (heures)",
           ext: "Température extérieure",
           soufflage: "Température soufflage",
@@ -250,6 +255,7 @@ class HeatingRegulationCard extends HTMLElement {
 
   _mode() {
     const status = this._st("poele_status")?.state;
+    if (this._on("absence")) return { label: "Absent", icon: "mdi:home-export-outline", cls: "away" };
     if (this._on("nuit_reduite")) return { label: "Nuit réduite", icon: "mdi:weather-night", cls: "night" };
     if (status === "TRAVAIL") return { label: "Poêle en chauffe", icon: "mdi:fire", cls: "fire" };
     if (!this._on("hiver")) return { label: "Mode été", icon: "mdi:white-balance-sunny", cls: "summer" };
@@ -265,6 +271,7 @@ class HeatingRegulationCard extends HTMLElement {
     this._hass.callService("input_datetime", "set_datetime", { entity_id: this._ent[key], time: value + ":00" });
   }
   _toggle(key) {
+    if (key === "absence" && !window.confirm(this._on("absence") ? "Retour à la maison : rallumer le chauffage normal ?" : "Départ : éteindre le poêle et passer le gainable en réduit ?")) return;
     this._hass.callService("input_boolean", "toggle", { entity_id: this._ent[key] });
   }
   _moreInfo(key) {
@@ -618,7 +625,14 @@ class HeatingRegulationCard extends HTMLElement {
           ${this._timeRow("heure_arret", "Arrêt le soir")}
           ${this._timeRow("heure_semaine", "Marche lun-ven")}
           ${this._timeRow("heure_weekend", "Marche sam-dim")}
-          ${this._slider("seuil_ext_poele", "Marche le matin si extérieur sous")}`;
+          ${this._slider("seuil_ext_poele", "Marche le matin si extérieur sous")}
+          ${this._slider("seuil_relance", "Relance à tout moment si la maison passe sous")}
+          <div class="hint">Maison : <b data-live="maison"></b>. Relance après 10 min sous le seuil
+            (ou poêle éteint 10 min avec la maison sous le seuil), en mode hiver et hors absence.</div>
+          ${this._st("absence") ? `<div class="toggle-row" data-toggle="absence">
+            <span><ha-icon icon="mdi:home-export-outline"></ha-icon> Absence (poêle éteint, gainable en réduit)</span>
+            <div class="switch ${this._on("absence") ? "on" : ""}" data-switch="absence"><i></i></div>
+          </div>` : ""}`;
       case "bilan":
         return `<div id="bilan"><div class="muted small">Calcul du bilan…</div></div>
           <div class="hint">Nuit = comptage des dégivrages actif (début réglé le soir → marche du poêle
@@ -697,7 +711,7 @@ class HeatingRegulationCard extends HTMLElement {
     this._dark = dark;
     this.shadowRoot.innerHTML = `
       <style>${this._css()}</style>
-      <ha-card class="${dark ? "dark" : "light"}" style="${gvStyle(this._config, dark)}">
+      <ha-card class="${dark ? "dark" : "light"}${this._config.embedded ? " emb" : ""}" style="${gvStyle(this._config, dark)}">
         <div class="head">
           <div class="title">
             <ha-icon icon="mdi:home-thermometer"></ha-icon>
@@ -856,6 +870,8 @@ class HeatingRegulationCard extends HTMLElement {
     live("seuil_soufflage", `${this._fmt(this._num("seuil_soufflage"), 0)} °C`);
     live("consigne_calc", `${this._fmt(this._num("consigne_calculee"))} °C`);
     live("pac_etat", this._pacEtat());
+    const mt = this._num("maison"), sr = this._num("seuil_relance");
+    live("maison", isNaN(mt) ? "–" : `${this._fmt(mt)} °C${!isNaN(sr) && mt < sr ? " (sous le seuil)" : ""}`);
 
     const condExt = this._num("ext") < this._num("seuil_ext");
     const condDeg = this._num("degivrages", 0) >= this._num("seuil_degivrages", 3) && this._num("soufflage") > this._num("seuil_soufflage");
@@ -900,7 +916,8 @@ class HeatingRegulationCard extends HTMLElement {
       .chip { display:flex; align-items:center; gap:6px; padding:5px 12px; border-radius:999px;
         background: var(--glass); border:1px solid var(--brd); font-size:.85em; font-weight:600; white-space:nowrap; }
       .chip ha-icon { --mdc-icon-size:18px; }
-      .chip.night { color:#7c8cff; } .chip.fire { color:#ff7a2f; } .chip.summer { color:#f5b301; } .chip.normal { color: var(--acc); }
+      .chip.night { color:#7c8cff; } .chip.fire { color:#ff7a2f; } .chip.summer { color:#f5b301; } .chip.normal { color: var(--acc); } .chip.away { color:#8f9cff; }
+      ha-card.emb { background:transparent; border:0; box-shadow:none; border-radius:0; padding:4px; }
       .tiles { display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; margin-bottom:12px; }
       @container (min-width: 520px) { .tiles { grid-template-columns: repeat(6, 1fr); } }
       .tile { background: var(--glass); border:1px solid var(--brd); border-radius:16px; padding:10px 6px;
@@ -1002,6 +1019,182 @@ window.customCards.push({
   name: "Régulation chauffage (gainable + poêle)",
   description: "Pilotage des consignes, de la nuit réduite, du poêle et du maintien de la PAC du gainable.",
   preview: true,
+  documentationURL: "https://github.com/Johan854/heating-regulation-card",
+});
+
+
+/* =====================================================================
+ * Chauffage maison (vue unique) : gainable + poêle + régulation dans une
+ * seule carte. Les trois cartes restent installées (HACS) et sont affichées
+ * sans cadre, côte à côte, dans un même panneau verre.
+ * ===================================================================== */
+const CMC_PARTS = [
+  { key: "gainable", type: "ducted-hvac-card", label: "Gainable", icon: "mdi:hvac" },
+  { key: "poele", type: "pellet-stove-card", label: "Poêle", icon: "mdi:fireplace" },
+  { key: "regulation", type: "heating-regulation-card", label: "Régulation", icon: "mdi:tune-variant" },
+];
+
+class ChauffageMaisonCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._cards = {};
+  }
+
+  static getStubConfig() {
+    return {
+      title: "Chauffage", theme: "auto",
+      gainable: { entity: "climate.clim" },
+      poele: { entity: "climate.maison_2" },
+      regulation: {},
+    };
+  }
+
+  setConfig(config) {
+    this._config = {
+      title: "Chauffage", theme: "auto", ...GV_DEFAULTS,
+      ext: "sensor.station_meteo_probe_temperature",
+      maison: "sensor.maison_air_temperature",
+      absence: "input_boolean.chauffage_absence",
+      ...config,
+    };
+    this._built = false;
+    this._cards = {};
+    if (this._hass) this._build();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._built) this._build();
+    Object.values(this._cards).forEach((c) => { c.hass = hass; });
+    this._head();
+  }
+
+  getCardSize() { return 14; }
+  getGridOptions() { return { columns: "full", min_columns: 12 }; }
+
+  _isDark() {
+    const t = this._config.theme;
+    if (t === "dark") return true;
+    if (t === "light") return false;
+    const dm = this._hass && this._hass.themes && this._hass.themes.darkMode;
+    if (typeof dm === "boolean") return dm;
+    return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+
+  _build() {
+    const c = this._config, dark = this._isDark();
+    this._dark = dark;
+    const parts = CMC_PARTS.filter((p) => c[p.key] !== false && c[p.key] !== undefined);
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { display:block; }
+        ha-card.light { --acc: var(--acc-ui-x, #0f8fc4); --txt:#1c2030; --muted:#5d6477; --glass:rgba(255,255,255,.55); --brd:rgba(20,24,40,.1);
+          --card-brd:rgba(20,24,40,.12); --shadow:0 .4em 1.4em rgba(20,24,40,.12); --bg: var(--g-bg-x, linear-gradient(160deg,#f8f9fd 0%,#eef1f8 55%,#f8eff0 100%)); }
+        ha-card.dark { --acc: var(--acc-ui-x, #4fc3f7); --txt:#f4f6fb; --muted:#a9afc0; --glass:rgba(255,255,255,.05); --brd:rgba(255,255,255,.12);
+          --card-brd:rgba(255,255,255,.14); --shadow:0 .6em 2em rgba(0,0,0,.35); --bg: var(--g-bg-x, linear-gradient(160deg,#1b1e32 0%,#241a2a 55%,#2d1519 100%)); }
+        ha-card { display:block; box-sizing:border-box; background:var(--bg); border:1px solid var(--card-brd); border-radius:24px; box-shadow:var(--shadow);
+          color:var(--txt); padding:16px 18px 18px; font-family:var(--primary-font-family, system-ui); }
+        .head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+        .title { display:flex; align-items:center; gap:8px; font-size:1.25em; font-weight:650; margin-right:auto; }
+        .title ha-icon { color:var(--acc); }
+        .pill { display:flex; align-items:center; gap:6px; padding:6px 12px; border-radius:999px; background:var(--glass); border:1px solid var(--brd);
+          font-size:.9em; font-weight:600; white-space:nowrap; cursor:pointer; font-family:inherit; color:inherit;
+          -webkit-backdrop-filter:blur(18px) saturate(140%); backdrop-filter:blur(18px) saturate(140%); }
+        .pill ha-icon { --mdc-icon-size:18px; color:var(--acc); }
+        .pill b { font-variant-numeric:tabular-nums; }
+        .pill.away { color:#fff; background:#6d7bd6; border-color:#6d7bd6; } .pill.away ha-icon { color:#fff; }
+        .pill.ask { border-color:#e0a23a; }
+        .grid { display:grid; gap:14px; grid-template-columns: repeat(var(--n), minmax(0,1fr)); align-items:start; }
+        .grid.n3 { grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.35fr); }
+        @media (max-width: 1100px) { .grid, .grid.n3 { grid-template-columns: 1fr; } }
+        .col { border-radius:18px; background:var(--glass); border:1px solid var(--brd); padding:10px 8px 8px; min-width:0;
+          -webkit-backdrop-filter:blur(18px) saturate(140%); backdrop-filter:blur(18px) saturate(140%); }
+        .ct { display:flex; align-items:center; gap:6px; font-size:.72em; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); padding:0 8px 6px; }
+        .ct ha-icon { --mdc-icon-size:16px; color:var(--acc); }
+        .miss { font-size:.85em; color:#e05050; padding:10px; }
+      </style>
+      <ha-card class="${dark ? "dark" : "light"}" style="${gvStyle(c, dark)}">
+        <div class="head">
+          <div class="title"><ha-icon icon="mdi:home-thermometer"></ha-icon><span>${c.title}</span></div>
+          <div class="pill" data-more="${c.ext}"><ha-icon icon="mdi:thermometer"></ha-icon>Extérieur <b data-h="ext">–</b></div>
+          <div class="pill" data-more="${c.maison}"><ha-icon icon="mdi:home-thermometer-outline"></ha-icon>Maison <b data-h="maison">–</b></div>
+          ${c.absence ? `<button class="pill" id="pres"></button>` : ""}
+        </div>
+        <div class="grid ${parts.length === 3 ? "n3" : ""}" style="--n:${parts.length || 1}">
+          ${parts.map((p) => `<div class="col">${c.show_labels ? `<div class="ct"><ha-icon icon="${p.icon}"></ha-icon>${p.label}</div>` : ""}<div data-slot="${p.key}"></div></div>`).join("")}
+        </div>
+      </ha-card>`;
+    this._built = true;
+    const shared = { theme: c.theme, nuance: c.nuance, nuance_perso: c.nuance_perso, intensite: c.intensite, embedded: true };
+    parts.forEach((p) => {
+      const slot = this.shadowRoot.querySelector(`[data-slot="${p.key}"]`);
+      const make = () => {
+        const el = document.createElement(p.type);
+        try { el.setConfig({ ...shared, ...(typeof c[p.key] === "object" ? c[p.key] : {}) }); }
+        catch (e) { slot.innerHTML = `<div class="miss">${p.label} : ${e.message}</div>`; return; }
+        if (this._hass) el.hass = this._hass;
+        this._cards[p.key] = el;
+        slot.appendChild(el);
+      };
+      if (customElements.get(p.type)) make();
+      else {
+        slot.innerHTML = `<div class="miss">Carte <code>${p.type}</code> non chargée (installer la carte via HACS).</div>`;
+        customElements.whenDefined(p.type).then(() => { slot.innerHTML = ""; make(); });
+      }
+    });
+    this.shadowRoot.querySelectorAll("[data-more]").forEach((el) => el.addEventListener("click", () => {
+      const ev = new Event("hass-more-info", { bubbles: true, composed: true });
+      ev.detail = { entityId: el.dataset.more };
+      this.dispatchEvent(ev);
+    }));
+    const pres = this.shadowRoot.getElementById("pres");
+    if (pres) pres.addEventListener("click", () => this._presence());
+    this._head();
+  }
+
+  _presence() {
+    const st = this._hass.states[this._config.absence];
+    if (!st) return;
+    if (!this._ask) {
+      this._ask = true;
+      clearTimeout(this._askT);
+      this._askT = setTimeout(() => { this._ask = false; this._head(); }, 6000);
+    } else {
+      this._ask = false;
+      this._hass.callService("input_boolean", st.state === "on" ? "turn_off" : "turn_on", { entity_id: this._config.absence });
+    }
+    this._head();
+  }
+
+  _head() {
+    const r = this.shadowRoot, h = this._hass;
+    if (!r || !h || !this._built) return;
+    if (this._isDark() !== this._dark) { this._built = false; this._cards = {}; return this._build(); }
+    const f = (eid) => {
+      const v = parseFloat(h.states[eid]?.state);
+      return isNaN(v) ? "–" : v.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " °C";
+    };
+    const set = (k, t) => { const el = r.querySelector(`[data-h="${k}"]`); if (el) el.textContent = t; };
+    set("ext", f(this._config.ext));
+    set("maison", f(this._config.maison));
+    const pres = r.getElementById("pres");
+    if (pres) {
+      const away = h.states[this._config.absence]?.state === "on";
+      pres.className = `pill ${away ? "away" : ""} ${this._ask ? "ask" : ""}`;
+      pres.innerHTML = this._ask
+        ? `<ha-icon icon="mdi:help-circle-outline"></ha-icon>${away ? "Confirmer le retour ?" : "Confirmer le départ ?"}`
+        : `<ha-icon icon="${away ? "mdi:home-export-outline" : "mdi:home-account"}"></ha-icon>${away ? "Absent" : "À domicile"}`;
+    }
+  }
+}
+
+customElements.define("chauffage-maison-card", ChauffageMaisonCard);
+window.customCards.push({
+  type: "chauffage-maison-card",
+  name: "Chauffage maison (vue unique)",
+  description: "Gainable, poêle et régulation réunis dans une seule carte (PC).",
+  preview: false,
   documentationURL: "https://github.com/Johan854/heating-regulation-card",
 });
 

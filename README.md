@@ -29,6 +29,28 @@ Style verre, thème clair/sombre automatique, même bloc de nuance que les autre
 
 Les tuiles du haut ouvrent la fiche de l'entité au clic.
 
+## Vue unique « Chauffage maison » (v1.10.0)
+Le fichier de cette carte fournit aussi `custom:chauffage-maison-card` : gainable (ducted-hvac-card), poêle (pellet-stove-card) et régulation réunis côte à côte dans un seul panneau, pensé pour un écran de PC (les trois colonnes passent l'une sous l'autre sous 1100 px). Les cartes gainable et poêle doivent être installées via HACS.
+
+```yaml
+type: custom:chauffage-maison-card
+title: Chauffage
+nuance: ardoise
+ext: sensor.station_meteo_probe_temperature      # pastille Extérieur
+maison: sensor.maison_air_temperature            # pastille Maison
+absence: input_boolean.chauffage_absence         # bouton À domicile / Absent (confirmation par second clic)
+gainable:                                        # configuration de ducted-hvac-card (false pour masquer)
+  entity: climate.clim
+poele:                                           # configuration de pellet-stove-card
+  entity: climate.maison_2
+  status_entity: sensor.maison_status
+regulation:                                      # configuration de heating-regulation-card
+  default_tab: consignes
+```
+Thème et nuance sont transmis aux trois cartes, affichées sans cadre (`embedded: true`).
+
+Nouveautés de la régulation : pastille « Absent », curseur de relance du poêle (`input_number.poele_seuil_temp_relance`) et interrupteur d'absence dans l'onglet Poêle.
+
 ## Installation (HACS)
 1. HACS → ⋮ → Dépôts personnalisés → `https://github.com/Johan854/heating-regulation-card`, type *Dashboard*.
 2. Installer, puis recharger le navigateur.
