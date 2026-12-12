@@ -51,6 +51,9 @@ Thème et nuance sont transmis aux trois cartes, affichées sans cadre (`embedde
 
 Nouveautés de la régulation : pastille « Absent », curseur de relance du poêle (`input_number.poele_seuil_temp_relance`) et interrupteur d'absence dans l'onglet Poêle.
 
+## Sommeil de jour (v1.11.0)
+Onglet Poêle : interrupteur « Sommeil de jour » (`input_boolean.chauffage_sommeil_jour`), heure de marche avancée du poêle (`input_datetime.poele_heure_matin_avancee`) et seuil « le gainable force » (`input_number.poele_seuil_force_nuit`, moyenne 45 min). La pastille de mode affiche « Réduit (sommeil) » pendant un réduit de journée.
+
 ## Installation (HACS)
 1. HACS → ⋮ → Dépôts personnalisés → `https://github.com/Johan854/heating-regulation-card`, type *Dashboard*.
 2. Installer, puis recharger le navigateur.

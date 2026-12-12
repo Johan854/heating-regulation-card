@@ -5,7 +5,7 @@
  */
 
 { // bloc isolé : aucune variable ne fuit vers les autres cartes
-const HRC_VERSION = "1.10.0";
+const HRC_VERSION = "1.11.0";
 
 /* === NUANCE COMMUNE v2 (cartes Johan854) ===
  * Bloc identique dans toutes les cartes. Options : nuance, nuance_perso, intensite.
@@ -74,6 +74,10 @@ const HRC_DEFAULT_ENTITIES = {
   absence: "input_boolean.chauffage_absence",
   seuil_relance: "input_number.poele_seuil_temp_relance",
   maison: "sensor.maison_air_temperature",
+  sommeil: "input_boolean.chauffage_sommeil_jour",
+  seuil_force: "input_number.poele_seuil_force_nuit",
+  heure_avancee: "input_datetime.poele_heure_matin_avancee",
+  puissance_45: "sensor.gainable_puissance_moyenne_45_min",
 };
 
 /* Températures affichées dans l'onglet Bilan (remplaçables par bilan_temperatures) */
@@ -256,7 +260,11 @@ class HeatingRegulationCard extends HTMLElement {
   _mode() {
     const status = this._st("poele_status")?.state;
     if (this._on("absence")) return { label: "Absent", icon: "mdi:home-export-outline", cls: "away" };
-    if (this._on("nuit_reduite")) return { label: "Nuit réduite", icon: "mdi:weather-night", cls: "night" };
+    if (this._on("nuit_reduite")) {
+      const h = new Date().getHours() + new Date().getMinutes() / 60, wd = new Date().getDay();
+      const jour = this._on("sommeil") && wd >= 1 && wd <= 5 && h >= 9 && h < 15.5;
+      return jour ? { label: "Réduit (sommeil)", icon: "mdi:sleep", cls: "night" } : { label: "Nuit réduite", icon: "mdi:weather-night", cls: "night" };
+    }
     if (status === "TRAVAIL") return { label: "Poêle en chauffe", icon: "mdi:fire", cls: "fire" };
     if (!this._on("hiver")) return { label: "Mode été", icon: "mdi:white-balance-sunny", cls: "summer" };
     return { label: "Gainable seul", icon: "mdi:hvac", cls: "normal" };
@@ -629,6 +637,15 @@ class HeatingRegulationCard extends HTMLElement {
           ${this._slider("seuil_relance", "Relance à tout moment si la maison passe sous")}
           <div class="hint">Maison : <b data-live="maison"></b>. Relance après 10 min sous le seuil
             (ou poêle éteint 10 min avec la maison sous le seuil), en mode hiver et hors absence.</div>
+          ${this._st("sommeil") ? `<div class="toggle-row" data-toggle="sommeil">
+            <span><ha-icon icon="mdi:sleep"></ha-icon> Sommeil de jour (lun-ven 9h–15h30)</span>
+            <div class="switch ${this._on("sommeil") ? "on" : ""}" data-switch="sommeil"><i></i></div>
+          </div>
+          <div class="hint">Activé : pas de relance du poêle de 9h à 15h30, gainable en réduit s'il force
+            (moyenne 45 min <b data-live="p45"></b>), poêle à 15h30 si réduit, sèche-serviettes de la suite
+            à 19 °C de 15h à 16h30 si réduit.</div>` : ""}
+          ${this._st("heure_avancee") ? this._timeRow("heure_avancee", "Marche avancée si le gainable force (lun-ven)") : ""}
+          ${this._st("seuil_force") ? this._slider("seuil_force", "Le gainable force au-dessus de", "W", 0) : ""}
           ${this._st("absence") ? `<div class="toggle-row" data-toggle="absence">
             <span><ha-icon icon="mdi:home-export-outline"></ha-icon> Absence (poêle éteint, gainable en réduit)</span>
             <div class="switch ${this._on("absence") ? "on" : ""}" data-switch="absence"><i></i></div>
@@ -870,6 +887,8 @@ class HeatingRegulationCard extends HTMLElement {
     live("seuil_soufflage", `${this._fmt(this._num("seuil_soufflage"), 0)} °C`);
     live("consigne_calc", `${this._fmt(this._num("consigne_calculee"))} °C`);
     live("pac_etat", this._pacEtat());
+    const p45 = this._num("puissance_45");
+    live("p45", isNaN(p45) ? "–" : `${Math.round(p45)} W`);
     const mt = this._num("maison"), sr = this._num("seuil_relance");
     live("maison", isNaN(mt) ? "–" : `${this._fmt(mt)} °C${!isNaN(sr) && mt < sr ? " (sous le seuil)" : ""}`);
 
